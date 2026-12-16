@@ -1,0 +1,409 @@
+// ─────────────────────────────────────────────────────────────
+//  check-claim — hospital paper photos → claim report, BEFORE submitting.
+//  In : { language, plan_id, policy_start?, documents: { bill, discharge?, pharmacy? } }
+//       (documents are base64 JPEG)
+//  Out: ClaimReport JSON (see lib/models/claim_report.dart)
+//
+//  1. READ   Gemini vision extracts the facts from the photos (JSON).
+//  2. CHECK  Fixed rules compare them with the chosen sample plan and compute
+//            every ₹ amount. The AI never decides money.
+//  3. SAY    Sarvam LLM rewrites titles, reasons, fixes and a spoken summary
+//            in the family's language.
+//  The AI flags risks; the insurer decides the claim. Photos are not stored.
+// ─────────────────────────────────────────────────────────────
+
+const GEMINI_MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash-lite"; // ~8s per bill; full flash took 50–100s
+const SARVAM_MODEL = Deno.env.get("SARVAM_LLM_MODEL") ?? "sarvam-105b";
+
+// Same FICTIONAL plans as lib/models/policy.dart and policy-chat.
+type Plan = {
+  name: string;
+  sumInsured: number;
+  roomPerDay: number;
+  icuPerDay: number;
+  coPayPct: number;
+  wait2y: string[]; // illnesses with a specific waiting period
+  waitYears: number;
+};
+const PLANS: Record<string, Plan> = {
+  family: {
+    name: "Saathi Family", sumInsured: 300000, roomPerDay: 3000, icuPerDay: 6000,
+    coPayPct: 0, wait2y: ["cataract", "hernia", "joint replacement", "kidney stone", "renal calculus"], waitYears: 2,
+  },
+  basic: {
+    name: "Saathi Basic", sumInsured: 200000, roomPerDay: 2000, icuPerDay: 4000,
+    coPayPct: 0, wait2y: ["cataract", "hernia", "joint replacement", "kidney stone", "renal calculus"], waitYears: 2,
+  },
+  senior: {
+    name: "Saathi Senior", sumInsured: 500000, roomPerDay: 5000, icuPerDay: 10000,
+    coPayPct: 20, wait2y: ["cataract", "joint replacement", "knee replacement", "hip replacement"], waitYears: 1,
+  },
+};
+
+type Extracted = {
+  readable: boolean;
+  patient_name: string;
+  patient_age: number | null;
+  hospital: string;
+  admission_date: string;
+  discharge_date: string;
+  diagnosis: string;
+  room_type: string;
+  room_rent_per_day: number | null;
+  room_days: number | null;
+  total_billed: number;
+  items: { description: string; amount: number; category: string }[];
+  discharge_summary_signed: boolean | null; // null = no discharge summary photo
+};
+
+const EXTRACT_PROMPT = `You read Indian hospital papers for a health insurance claim.
+The photos are labelled. Extract ONLY what is printed; never guess. Use null or "" when
+a value is not visible. Amounts are numbers in rupees without commas.
+Categorise every bill line as one of: room, icu, doctor, nursing, investigation,
+procedure, medicine, consumable_medical, non_medical (gloves, kits, toiletries, food,
+admission/registration/file charges, attendant), other.
+If the photos are not hospital papers or are unreadable, set readable=false.`;
+
+const EXTRACT_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    readable: { type: "BOOLEAN" },
+    patient_name: { type: "STRING" },
+    patient_age: { type: "NUMBER", nullable: true },
+    hospital: { type: "STRING" },
+    admission_date: { type: "STRING" },
+    discharge_date: { type: "STRING" },
+    diagnosis: { type: "STRING" },
+    room_type: { type: "STRING" },
+    room_rent_per_day: { type: "NUMBER", nullable: true },
+    room_days: { type: "NUMBER", nullable: true },
+    total_billed: { type: "NUMBER" },
+    items: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          description: { type: "STRING" },
+          amount: { type: "NUMBER" },
+          category: { type: "STRING" },
+        },
+        required: ["description", "amount", "category"],
+      },
+    },
+    discharge_summary_signed: { type: "BOOLEAN", nullable: true },
+  },
+  required: ["readable", "total_billed", "items"],
+};
+
+// ── 1. READ ──────────────────────────────────────────────────
+async function extract(docs: Record<string, string>): Promise<Extracted> {
+  const label: Record<string, string> = {
+    bill: "HOSPITAL BILL",
+    discharge: "DISCHARGE SUMMARY",
+    pharmacy: "PHARMACY / TEST BILLS",
+  };
+  const parts: unknown[] = [{ text: EXTRACT_PROMPT }];
+  for (const [k, b64] of Object.entries(docs)) {
+    if (!b64) continue;
+    parts.push({ text: `Photo: ${label[k] ?? k}` });
+    parts.push({ inline_data: { mime_type: "image/jpeg", data: b64 } });
+  }
+  const body = JSON.stringify({
+    contents: [{ parts }],
+    generationConfig: {
+      temperature: 0,
+      responseMimeType: "application/json",
+      responseSchema: EXTRACT_SCHEMA,
+    },
+  });
+  // Google sometimes answers 503 "high demand" / 429. Retry, then fall back
+  // to other fast models so a live demo doesn't fail on a busy moment.
+  const models = [GEMINI_MODEL, GEMINI_MODEL, "gemini-3.1-flash-lite", "gemini-flash-lite-latest"];
+  let res: Response | null = null;
+  let lastErr = "";
+  for (const [i, m] of models.entries()) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 800));
+    res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": Deno.env.get("GEMINI_API_KEY")!,
+          "Content-Type": "application/json",
+        },
+        body,
+      },
+    );
+    if (res.ok) break;
+    lastErr = `gemini ${m} ${res.status}: ${await res.text()}`;
+    console.error(lastErr);
+    if (![429, 500, 503, 504].includes(res.status)) break; // real error: stop
+  }
+  if (!res?.ok) throw new Error(lastErr);
+  const data = await res.json();
+  const text = (data.candidates?.[0]?.content?.parts ?? [])
+    .map((p: { text?: string }) => p.text ?? "").join("");
+  const x = JSON.parse(text) as Extracted;
+  x.items ??= [];
+  if (!docs.discharge) x.discharge_summary_signed = null;
+  return x;
+}
+
+// ── 2. CHECK (deterministic) ─────────────────────────────────
+type Risk = {
+  level: "high" | "medium" | "ok";
+  title: string;
+  reason: string;
+  clause: string;
+  fix: string;
+  amount_at_risk: number;
+};
+const r0 = (n: number) => Math.max(0, Math.round(n));
+const inr = (n: number) => "Rs " + r0(n).toLocaleString("en-IN");
+
+function check(x: Extracted, plan: Plan, policyStart: string | null, hasPharmacy: boolean) {
+  const sum = (cats: string[]) =>
+    x.items.filter((i) => cats.includes(i.category)).reduce((a, i) => a + (i.amount || 0), 0);
+  const itemsTotal = sum(["room", "icu", "doctor", "nursing", "investigation", "procedure",
+    "medicine", "consumable_medical", "non_medical", "other"]);
+  const claimed = r0(x.total_billed || itemsTotal);
+  const risks: Risk[] = [];
+  let cut = 0;
+
+  // Room rent cap → proportionate deduction on room-linked charges.
+  const rent = x.room_rent_per_day ?? 0;
+  if (rent > plan.roomPerDay) {
+    const ratio = plan.roomPerDay / rent;
+    const linked = sum(["room", "doctor", "nursing", "investigation", "procedure"]);
+    const amt = r0(linked * (1 - ratio));
+    cut += amt;
+    risks.push({
+      level: "high",
+      title: "Room rent above your limit",
+      reason: `Room was ${inr(rent)} a day; ${plan.name} allows ${inr(plan.roomPerDay)}. ` +
+        `So room, doctor and test charges are paid only in the ratio ${Math.round(ratio * 100)}%.`,
+      clause: `${plan.name}: room rent limit`,
+      fix: "Ask the hospital if a lower room category can be billed, or keep this amount ready.",
+      amount_at_risk: amt,
+    });
+  } else if (rent > 0) {
+    risks.push({
+      level: "ok", title: "Room rent within limit",
+      reason: `Room ${inr(rent)} a day is within ${inr(plan.roomPerDay)}.`,
+      clause: `${plan.name}: room rent limit`, fix: "", amount_at_risk: 0,
+    });
+  }
+
+  // Discharge summary.
+  if (x.discharge_summary_signed !== true) {
+    risks.push({
+      level: "high",
+      title: x.discharge_summary_signed === null
+        ? "Discharge summary missing"
+        : "Discharge summary not signed",
+      reason: "Claims are not processed without a discharge summary signed by the doctor.",
+      clause: "Claim documents",
+      fix: "Get the signed discharge summary from the hospital before you leave.",
+      amount_at_risk: 0,
+    });
+  }
+
+  // Non-payable items.
+  const nonMed = r0(sum(["non_medical"]));
+  if (nonMed > 0) {
+    cut += nonMed;
+    risks.push({
+      level: "medium",
+      title: "Non-medical items on the bill",
+      reason: `${inr(nonMed)} is for items like gloves, kits, food or admission charges, which are not paid.`,
+      clause: "Not covered: non-medical items",
+      fix: "Expect to pay this part yourself.",
+      amount_at_risk: nonMed,
+    });
+  }
+
+  // Waiting period for listed illnesses.
+  const dx = (x.diagnosis || "").toLowerCase();
+  const listed = plan.wait2y.find((w) => dx.includes(w));
+  const ageDays = policyStart
+    ? (Date.now() - new Date(policyStart).getTime()) / 86400000
+    : null;
+  if (listed) {
+    const inWait = ageDays === null || ageDays < plan.waitYears * 365;
+    if (inWait) {
+      risks.push({
+        level: ageDays === null ? "medium" : "high",
+        title: "Waiting period may apply",
+        reason: `${listed} has a ${plan.waitYears}-year waiting period in ${plan.name}.` +
+          (ageDays === null ? " Check when your policy started." : " Your policy is newer than that."),
+        clause: `${plan.name}: specific waiting period`,
+        fix: "Check your policy start date with the insurer before submitting.",
+        amount_at_risk: ageDays === null ? 0 : claimed,
+      });
+      if (ageDays !== null) cut = claimed;
+    }
+  } else if (ageDays !== null && ageDays < 30 && !/accident|injury|fracture/.test(dx)) {
+    risks.push({
+      level: "high", title: "First 30 days waiting period",
+      reason: "Illness claims in the first 30 days of the policy are not paid (accidents are).",
+      clause: `${plan.name}: initial waiting period`,
+      fix: "Ask the insurer to confirm; accidents are covered from day 1.",
+      amount_at_risk: claimed,
+    });
+    cut = claimed;
+  } else {
+    risks.push({
+      level: "ok", title: "Waiting period passed",
+      reason: "No waiting period applies to this illness.",
+      clause: `${plan.name}: waiting periods`, fix: "", amount_at_risk: 0,
+    });
+  }
+
+  // Co-pay.
+  let payable = Math.max(0, claimed - cut);
+  if (plan.coPayPct > 0 && payable > 0) {
+    const cp = r0(payable * plan.coPayPct / 100);
+    payable -= cp;
+    risks.push({
+      level: "medium",
+      title: `You pay ${plan.coPayPct}% co-pay`,
+      reason: `${plan.name} pays ${100 - plan.coPayPct}% of every claim; ${inr(cp)} is your share.`,
+      clause: `${plan.name}: co-payment`,
+      fix: "Keep this amount ready.",
+      amount_at_risk: cp,
+    });
+  }
+  payable = Math.min(payable, plan.sumInsured);
+
+  // High first, then medium, then ok.
+  const order = { high: 0, medium: 1, ok: 2 };
+  risks.sort((a, b) => order[a.level] - order[b.level]);
+
+  const pending = [
+    "Claim form (pre-filled below)",
+    ...(x.discharge_summary_signed === true ? [] : ["Signed discharge summary"]),
+    ...(hasPharmacy ? [] : ["Pharmacy bills with prescriptions"]),
+    "Test reports",
+    "ID proof",
+    "Cancelled cheque (give only to the insurer)",
+  ];
+
+  const fields = [
+    ["Patient", x.patient_name],
+    ["Age", x.patient_age?.toString() ?? ""],
+    ["Hospital", x.hospital],
+    ["Admitted", x.admission_date],
+    ["Discharged", x.discharge_date],
+    ["Diagnosis", x.diagnosis],
+    ["Room", [x.room_type, rent ? `${inr(rent)}/day` : ""].filter(Boolean).join(", ")],
+    ["Plan", plan.name],
+    ["Amount claimed", inr(claimed)],
+  ].filter(([, v]) => v).map(([label, value]) => ({ label, value }));
+
+  return { fields, claimed, likely_payable: r0(payable), risks, pending_docs: pending };
+}
+
+// ── 3. SAY (in the family's language) ────────────────────────
+const LANG: Record<string, string> = { "hi-IN": "Hindi", "te-IN": "Telugu", "en-IN": "English" };
+
+function englishSummary(claimed: number, payable: number, risks: Risk[]): string {
+  const bad = risks.filter((r) => r.level !== "ok");
+  let s = `You billed ${inr(claimed)}. About ${inr(payable)} is likely to be paid.`;
+  if (bad.length) s += ` Watch out: ${bad.slice(0, 2).map((r) => r.title.toLowerCase()).join(", and ")}.`;
+  else s += " I found no problems.";
+  return s + " The insurer makes the final decision.";
+}
+
+async function localise(report: ReturnType<typeof check>, language: string) {
+  const summary = englishSummary(report.claimed, report.likely_payable, report.risks);
+  if (language === "en-IN" || !LANG[language]) return { ...report, spoken_summary: summary };
+  const name = LANG[language];
+  const input = {
+    summary,
+    risks: report.risks.map((r) => ({ title: r.title, reason: r.reason, fix: r.fix })),
+    pending_docs: report.pending_docs,
+  };
+  try {
+    const res = await fetch("https://api.sarvam.ai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": Deno.env.get("SARVAM_API_KEY")!,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: SARVAM_MODEL,
+        reasoning_effort: null,
+        temperature: 0.2,
+        max_tokens: 1500,
+        messages: [
+          {
+            role: "system",
+            content: `Translate this JSON's string values into simple spoken ${name} in native script, ` +
+              `for a family in a small town. Keep the same JSON keys and array order. Keep numbers ` +
+              `and "Rs" amounts exactly. Words like policy, claim, bill, room rent may stay in English. ` +
+              `Return ONLY the JSON.`,
+          },
+          { role: "user", content: JSON.stringify(input) },
+        ],
+      }),
+    });
+    if (!res.ok) throw new Error(`sarvam ${res.status}`);
+    const data = await res.json();
+    let t = (data.choices?.[0]?.message?.content ?? "").toString();
+    t = t.replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^```(json)?|```$/gm, "").trim();
+    const out = JSON.parse(t);
+    const risks = report.risks.map((r, i) => ({
+      ...r,
+      title: out.risks?.[i]?.title || r.title,
+      reason: out.risks?.[i]?.reason || r.reason,
+      fix: out.risks?.[i]?.fix ?? r.fix,
+    }));
+    return {
+      ...report,
+      risks,
+      pending_docs: Array.isArray(out.pending_docs) && out.pending_docs.length === report.pending_docs.length
+        ? out.pending_docs
+        : report.pending_docs,
+      spoken_summary: out.summary || summary,
+    };
+  } catch (e) {
+    console.error("localise failed", e);
+    return { ...report, spoken_summary: summary }; // English beats nothing
+  }
+}
+
+// ── HTTP ─────────────────────────────────────────────────────
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  try {
+    const body = await req.json();
+    if (body?.warmup) return json({ ok: true });
+    const { language = "en-IN", plan_id = "family", policy_start = null, documents = {} } = body;
+    if (!documents.bill) return json({ error: "bill photo required" }, 400);
+    const plan = PLANS[plan_id] ?? PLANS.family;
+
+    const x = await extract(documents);
+    if (!x.readable) {
+      return json({ error: "unreadable", message: "Photos are not clear hospital papers." }, 422);
+    }
+    const report = check(x, plan, policy_start, Boolean(documents.pharmacy));
+    return json(await localise(report, language));
+  } catch (e) {
+    console.error(e);
+    return json({ error: String(e) }, 500);
+  }
+});
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...cors, "Content-Type": "application/json" },
+  });
+}
