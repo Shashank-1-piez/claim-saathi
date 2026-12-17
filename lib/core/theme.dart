@@ -4,10 +4,52 @@ import 'package:google_fonts/google_fonts.dart';
 // ═══════════════════════════════════════════════════════════════════════════
 //  COLOURS — the ONLY place colours are defined. Screens use Palette.<role>.
 //  To re-theme the whole app, change this one line to another palette below:
-typedef Palette = IndigoPalette;
+typedef Palette = SlatePalette;
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Light indigo + lavender (default). Calm and trustworthy.
+/// Blue-slate (default). Deep #071C27 → #245568 → #477C8B → #91B3B9 → #DCE9E8.
+/// Calm, bank/hospital trust; keeps red/orange/green risk colours distinct.
+abstract final class SlatePalette {
+  // Brand
+  static const primary = Color(0xFF245568); // buttons, active icons, mic
+  static const onPrimary = Color(0xFFFFFFFF);
+  static const primarySoft = Color(0xFFDCE9E8); // soft tinted cards
+  static const primarySoft2 = Color(0xFFC6DADC); // user chat bubble, tracks
+
+  // Neutrals
+  static const bg = Color(0xFFF5F9F9); // screen background
+  static const surface = Color(0xFFFFFFFF); // cards, bars
+  static const heading = Color(0xFF071C27); // titles
+  static const ink = Color(0xFF123747); // body text
+  static const inkDim = Color(0xFF52666E); // secondary text (readable on white + soft)
+  static const inkFaint = Color(0xFF91B3B9); // hints, decoration only
+  static const hairline = Color(0xFFE1EBEC); // borders, dividers
+  static const shadowBase = Color(0xFF071C27);
+
+  // Status (risk levels; always shown with an icon + word too)
+  static const high = Color(0xFFD92D20);
+  static const highBg = Color(0xFFFFF1F0);
+  static const medium = Color(0xFFB54708);
+  static const mediumBg = Color(0xFFFFF8EB);
+  static const ok = Color(0xFF079455);
+  static const okBg = Color(0xFFECFDF3);
+
+  static const orb = [Color(0xFF9FE4D9), Color(0xFF245568)];
+  static final shadow = shadowBase.withValues(alpha: 0.05);
+
+  // Premium accents: the deep status card and a warm gold highlight.
+  static const deep = Color(0xFF0B2A36);
+  static const deep2 = Color(0xFF1D5466);
+  static const gold = Color(0xFFE2B657);
+  static const onDeepDim = Color(0xFFB7CFD3);
+  static const hero = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [deep, deep2],
+  );
+}
+
+/// Alternative: light indigo + lavender (the previous default).
 abstract final class IndigoPalette {
   // Brand
   static const primary = Color(0xFF5B5BD6); // buttons, active icons, mic

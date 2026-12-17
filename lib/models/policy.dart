@@ -15,6 +15,7 @@ class Plan {
     required this.coPayPct,
     required this.waiting,
     required this.notCovered,
+    this.waitYearsListed = 2,
   });
 
   final String id;
@@ -27,6 +28,10 @@ class Plan {
   final int coPayPct;
   final List<(String, String)> waiting; // (what, how long)
   final List<String> notCovered;
+
+  /// Years before listed illnesses (cataract, hernia, joints) are paid.
+  /// Same as check-claim `waitYears`.
+  final int waitYearsListed;
 
   static const _waiting = [
     ('Any illness', '30 days'),
@@ -79,6 +84,7 @@ class Plan {
         ('Illness you already had', '2 years'),
       ],
       notCovered: _notCovered,
+      waitYearsListed: 1,
     ),
   ];
 
@@ -91,4 +97,16 @@ class Policy {
   final Plan plan;
   final String number;
   final DateTime since;
+
+  Map<String, dynamic> toJson() =>
+      {'plan': plan.id, 'number': number, 'since': since.toIso8601String()};
+
+  factory Policy.fromJson(Map<String, dynamic> j) => Policy(
+        plan: Plan.byId((j['plan'] ?? '').toString()),
+        number: (j['number'] ?? '').toString(),
+        since: DateTime.tryParse((j['since'] ?? '').toString()) ?? DateTime.now(),
+      );
+
+  /// yyyy-mm-dd, what check-claim expects as policy_start.
+  String get sinceIso => since.toIso8601String().substring(0, 10);
 }

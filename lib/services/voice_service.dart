@@ -141,6 +141,7 @@ class VoiceService {
   /// between sentences, so it sounds seamless.
   Future<void> speak(String text) async {
     if (text.trim().isEmpty) return;
+    final gen = ++_speakGen;
     try {
       final parts = _splitHeadTail(text);
 
@@ -149,28 +150,47 @@ class VoiceService {
 
       for (final fut in futures) {
         final path = await fut;
+        // Stopped (user tapped the mic) or replaced by a newer line: never
+        // play the rest of an old answer over the user.
+        if (gen != _speakGen) return;
         if (path == null) {
           debugPrint('🔊 TTS: no audio returned for a segment');
           continue;
         }
         await _playPath(path);
+        if (gen != _speakGen) return;
       }
     } catch (e) {
       debugPrint('🔊 TTS ERROR: $e');
     }
   }
 
+  /// Bumped by every speak() and stopSpeaking(); an older speak() stops early.
+  int _speakGen = 0;
+
+  /// Completes when the current clip ends OR when it is stopped. Waiting only
+  /// for onPlayerComplete hung for 30 s after a stop (stop() never fires it),
+  /// which left the mic dead after the first answer.
+  Completer<void>? _clipDone;
+
   /// Play one local audio file and return only once it has finished, so the mic
   /// doesn't start recording (and pick up the AI's own voice) mid-sentence.
   Future<void> _playPath(String path) async {
     await _player.stop();
-    await _player.setVolume(1.0);
-    await _player.play(DeviceFileSource(path));
+    final done = Completer<void>();
+    _clipDone = done;
+    final sub = _player.onPlayerComplete.listen((_) {
+      if (!done.isCompleted) done.complete();
+    });
     try {
-      await _player.onPlayerComplete.first.timeout(const Duration(seconds: 30));
+      await _player.setVolume(1.0);
+      await _player.play(DeviceFileSource(path));
+      await done.future.timeout(const Duration(seconds: 45));
     } catch (_) {
-      // TimeoutException, or "Bad state: No element" if playback was
-      // interrupted — either way just move on.
+      // Timeout or a player error: move on, never hang the turn.
+    } finally {
+      await sub.cancel();
+      if (identical(_clipDone, done)) _clipDone = null;
     }
   }
 
@@ -194,7 +214,15 @@ class VoiceService {
     return [t];
   }
 
-  Future<void> stopSpeaking() => _player.stop();
+  Future<void> stopSpeaking() async {
+    _speakGen++;
+    final c = _clipDone;
+    _clipDone = null;
+    if (c != null && !c.isCompleted) c.complete();
+    try {
+      await _player.stop();
+    } catch (_) {}
+  }
 
   /// Listen for one utterance and return its transcript.
   ///
@@ -468,6 +496,80 @@ class VoiceService {
     final res = await Backend.i.stt(base64Encode(bytes), lang);
     debugPrint('⏱ STT total: ${swS.elapsedMilliseconds}ms → "${res.transcript}" ($lang)');
     return res.transcript.trim();
+  }
+
+  // ── Tap to talk, tap to send (the main path) ──
+  // The family decides when they are done: no guessing from room noise.
+  String? _tapPath;
+  StreamSubscription<Amplitude>? _ampSub;
+  Timer? _autoStop;
+  final Stopwatch _tapClock = Stopwatch();
+
+  /// Starts recording. [onAutoStop] fires if they talk past [maxSeconds].
+  Future<bool> startRecording({
+    required void Function() onAutoStop,
+    int maxSeconds = 20,
+  }) async {
+    _ready = await _recorder.hasPermission(); // asks again if it was denied
+    if (!_ready) return false;
+    final dir = await getTemporaryDirectory();
+    _tapPath = '${dir.path}/saathi_tap.wav';
+    await _recorder.start(
+      const RecordConfig(
+        encoder: AudioEncoder.wav,
+        sampleRate: 16000,
+        numChannels: 1,
+        echoCancel: true,
+        noiseSuppress: true,
+      ),
+      path: _tapPath!,
+    );
+    _tapClock
+      ..reset()
+      ..start();
+    _ampSub = _recorder
+        .onAmplitudeChanged(const Duration(milliseconds: 120))
+        .listen((a) => soundLevel.value = ((a.current + 45) / 45).clamp(0.0, 1.0));
+    _autoStop = Timer(Duration(seconds: maxSeconds), onAutoStop);
+    return true;
+  }
+
+  /// Language Sarvam detected in the last tap-to-talk turn (null if the turn
+  /// was too short to trust detection, see below).
+  String? detected;
+
+  /// Stops recording and returns what they said ('' if too short or unheard).
+  /// Proper sentences are auto-detected ("unknown"), so the family can just
+  /// speak Telugu, Hindi, Kannada… One-word replies (< ~2 s) are transcribed
+  /// in the current language: tested, "అవును" alone was detected as Kannada.
+  Future<String> stopAndTranscribe() async {
+    detected = null;
+    _autoStop?.cancel();
+    await _ampSub?.cancel();
+    _ampSub = null;
+    soundLevel.value = 0;
+    _tapClock.stop();
+    final path = await _recorder.stop() ?? _tapPath;
+    if (path == null || _tapClock.elapsedMilliseconds < 500) return '';
+    final bytes = await File(path).readAsBytes();
+    final sw = Stopwatch()..start();
+    final auto = _tapClock.elapsedMilliseconds >= 1800;
+    final res = await Backend.i.stt(base64Encode(bytes), auto ? 'unknown' : lang);
+    if (auto) detected = res.language;
+    debugPrint('⏱ STT ${sw.elapsedMilliseconds}ms, '
+        '${_tapClock.elapsedMilliseconds}ms audio → "${res.transcript}" '
+        '(${auto ? 'detected ${res.language}' : lang})');
+    return res.transcript.trim();
+  }
+
+  Future<void> cancelRecording() async {
+    _autoStop?.cancel();
+    await _ampSub?.cancel();
+    _ampSub = null;
+    soundLevel.value = 0;
+    try {
+      if (await _recorder.isRecording()) await _recorder.stop();
+    } catch (_) {}
   }
 
   Future<void> stopListening() async {

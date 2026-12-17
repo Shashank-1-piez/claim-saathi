@@ -1,0 +1,22 @@
+{
+  // Run / F5 in VS Code: always build with the keys from .env (git-ignored).
+  // Without them the app cannot reach Saathi's brain.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Claim Saathi",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "toolArgs": ["--dart-define-from-file=.env"]
+    },
+    {
+      "name": "Claim Saathi (release)",
+      "request": "launch",
+      "type": "dart",
+      "flutterMode": "release",
+      "program": "lib/main.dart",
+      "toolArgs": ["--dart-define-from-file=.env"]
+    }
+  ]
+}

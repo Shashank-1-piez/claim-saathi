@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'core/app_state.dart';
 import 'core/config.dart';
+import 'models/chat_log.dart';
 import 'core/theme.dart';
-import 'screens/root_shell.dart';
+import 'screens/home_screen.dart';
 import 'services/backend.dart';
 
 Future<void> main() async {
@@ -17,6 +19,8 @@ Future<void> main() async {
   } else {
     debugPrint('⚠️ No SUPABASE_URL/ANON_KEY: run with --dart-define-from-file=.env');
   }
+  await AppState.i.load(); // the policy (and last bill check) saved last time
+  await ChatLog.i.load(); // the conversation so far
   runApp(const ClaimSaathiApp());
 }
 
@@ -29,7 +33,7 @@ class ClaimSaathiApp extends StatelessWidget {
       title: AppInfo.name,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
-      home: const RootShell(),
+      home: const HomeScreen(),
     );
   }
 }

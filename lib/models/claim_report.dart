@@ -55,6 +55,10 @@ class ClaimReport {
     required this.risks,
     required this.pendingDocs,
     required this.spokenSummary,
+    this.found = const [],
+    this.missing = const [],
+    this.otherPhotos = 0,
+    this.raw = const {},
   });
 
   final List<ClaimField> fields; // pre-filled claim form
@@ -63,6 +67,15 @@ class ClaimReport {
   final List<ClaimRisk> risks;
   final List<PendingDoc> pendingDocs;
   final String spokenSummary; // in the user's language
+
+  /// Papers the AI recognised / still needed: hospital_bill,
+  /// discharge_summary, pharmacy_bill. otherPhotos = not hospital papers.
+  final List<String> found;
+  final List<String> missing;
+  final int otherPhotos;
+
+  /// The JSON it came from, so the result can be saved on the phone.
+  final Map<String, dynamic> raw;
 
   num get atRisk => claimed - likelyPayable;
 
@@ -82,6 +95,10 @@ class ClaimReport {
             PendingDoc(d.toString()),
         ],
         spokenSummary: (j['spoken_summary'] ?? '').toString(),
+        found: [for (final f in (j['found'] as List? ?? const [])) f.toString()],
+        missing: [for (final f in (j['missing'] as List? ?? const [])) f.toString()],
+        otherPhotos: (j['other_photos'] as num?)?.toInt() ?? 0,
+        raw: j,
       );
 
   /// A clearly-labelled DEMO case for UI work before the backend is live.
@@ -136,6 +153,8 @@ class ClaimReport {
           'Original final hospital bill',
           'Cancelled cheque / bank details (give only to insurer)',
         ],
+        'found': ['hospital_bill', 'pharmacy_bill'],
+        'missing': ['discharge_summary'],
         'spoken_summary':
             'You claimed 86,400 rupees. About 61,200 is likely to be paid. Two big risks: the room rent was above your limit, and the discharge summary is missing. Collect it before you leave the hospital.',
       });

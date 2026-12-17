@@ -1,10 +1,12 @@
 // ─────────────────────────────────────────────────────────────
 //  check-claim — hospital paper photos → claim report, BEFORE submitting.
-//  In : { language, plan_id, policy_start?, documents: { bill, discharge?, pharmacy? } }
-//       (documents are base64 JPEG)
+//  In : { language, plan_id, policy_start?, photos: [base64 JPEG, ...] }
+//       Photos come UNLABELLED, in any order: the AI works out which is the
+//       hospital bill, discharge summary, pharmacy bill (or something else).
+//       (Old form { documents: { bill, discharge?, pharmacy? } } still works.)
 //  Out: ClaimReport JSON (see lib/models/claim_report.dart)
 //
-//  1. READ   Gemini vision extracts the facts from the photos (JSON).
+//  1. READ   Gemini vision sorts the photos and extracts the facts (JSON).
 //  2. CHECK  Fixed rules compare them with the chosen sample plan and compute
 //            every ₹ amount. The AI never decides money.
 //  3. SAY    Sarvam LLM rewrites titles, reasons, fixes and a spoken summary
@@ -40,8 +42,11 @@ const PLANS: Record<string, Plan> = {
   },
 };
 
+type PaperType = "hospital_bill" | "discharge_summary" | "pharmacy_bill" | "other";
+
 type Extracted = {
   readable: boolean;
+  photos: { index: number; type: PaperType }[];
   patient_name: string;
   patient_age: number | null;
   hospital: string;
@@ -57,17 +62,36 @@ type Extracted = {
 };
 
 const EXTRACT_PROMPT = `You read Indian hospital papers for a health insurance claim.
-The photos are labelled. Extract ONLY what is printed; never guess. Use null or "" when
+The photos are numbered (Photo 1, Photo 2, ...) and NOT labelled. First decide what each
+photo is: hospital_bill (final or interim hospital bill / invoice), discharge_summary
+(discharge summary / discharge card from the doctor), pharmacy_bill (pharmacy or medicine
+bill, test/lab bill, prescription), or other (anything else, unreadable, not a hospital
+paper). List every photo in "photos". Then extract the claim facts from all of them
+together. Extract ONLY what is printed; never guess. Use null or "" when
 a value is not visible. Amounts are numbers in rupees without commas.
+discharge_summary_signed: true only if a discharge summary shows a doctor's signature
+or stamp, false if a discharge summary has none, null if there is no discharge summary.
+total_billed and items come from the hospital bill (not pharmacy bills).
 Categorise every bill line as one of: room, icu, doctor, nursing, investigation,
 procedure, medicine, consumable_medical, non_medical (gloves, kits, toiletries, food,
 admission/registration/file charges, attendant), other.
-If the photos are not hospital papers or are unreadable, set readable=false.`;
+If none of the photos are hospital papers, set readable=false.`;
 
 const EXTRACT_SCHEMA = {
   type: "OBJECT",
   properties: {
     readable: { type: "BOOLEAN" },
+    photos: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          index: { type: "NUMBER" },
+          type: { type: "STRING", enum: ["hospital_bill", "discharge_summary", "pharmacy_bill", "other"] },
+        },
+        required: ["index", "type"],
+      },
+    },
     patient_name: { type: "STRING" },
     patient_age: { type: "NUMBER", nullable: true },
     hospital: { type: "STRING" },
@@ -92,22 +116,16 @@ const EXTRACT_SCHEMA = {
     },
     discharge_summary_signed: { type: "BOOLEAN", nullable: true },
   },
-  required: ["readable", "total_billed", "items"],
+  required: ["readable", "photos", "total_billed", "items"],
 };
 
 // ── 1. READ ──────────────────────────────────────────────────
-async function extract(docs: Record<string, string>): Promise<Extracted> {
-  const label: Record<string, string> = {
-    bill: "HOSPITAL BILL",
-    discharge: "DISCHARGE SUMMARY",
-    pharmacy: "PHARMACY / TEST BILLS",
-  };
+async function extract(photos: string[]): Promise<Extracted> {
   const parts: unknown[] = [{ text: EXTRACT_PROMPT }];
-  for (const [k, b64] of Object.entries(docs)) {
-    if (!b64) continue;
-    parts.push({ text: `Photo: ${label[k] ?? k}` });
+  photos.forEach((b64, i) => {
+    parts.push({ text: `Photo ${i + 1}:` });
     parts.push({ inline_data: { mime_type: "image/jpeg", data: b64 } });
-  }
+  });
   const body = JSON.stringify({
     contents: [{ parts }],
     generationConfig: {
@@ -145,7 +163,8 @@ async function extract(docs: Record<string, string>): Promise<Extracted> {
     .map((p: { text?: string }) => p.text ?? "").join("");
   const x = JSON.parse(text) as Extracted;
   x.items ??= [];
-  if (!docs.discharge) x.discharge_summary_signed = null;
+  x.photos ??= [];
+  if (!x.photos.some((p) => p.type === "discharge_summary")) x.discharge_summary_signed = null;
   return x;
 }
 
@@ -161,7 +180,19 @@ type Risk = {
 const r0 = (n: number) => Math.max(0, Math.round(n));
 const inr = (n: number) => "Rs " + r0(n).toLocaleString("en-IN");
 
-function check(x: Extracted, plan: Plan, policyStart: string | null, hasPharmacy: boolean) {
+const PAPER_NAME: Record<string, string> = {
+  hospital_bill: "hospital bill",
+  discharge_summary: "discharge summary",
+  pharmacy_bill: "pharmacy bills",
+};
+
+function check(x: Extracted, plan: Plan, policyStart: string | null) {
+  const types = new Set(x.photos.map((p) => p.type));
+  const hasPharmacy = types.has("pharmacy_bill");
+  // The three papers a claim needs; the app shows/speaks what is missing.
+  const found = ["hospital_bill", "discharge_summary", "pharmacy_bill"].filter((t) => types.has(t as PaperType));
+  const missing = ["hospital_bill", "discharge_summary", "pharmacy_bill"].filter((t) => !types.has(t as PaperType));
+  const others = x.photos.filter((p) => p.type === "other").length;
   const sum = (cats: string[]) =>
     x.items.filter((i) => cats.includes(i.category)).reduce((a, i) => a + (i.amount || 0), 0);
   const itemsTotal = sum(["room", "icu", "doctor", "nursing", "investigation", "procedure",
@@ -300,22 +331,37 @@ function check(x: Extracted, plan: Plan, policyStart: string | null, hasPharmacy
     ["Amount claimed", inr(claimed)],
   ].filter(([, v]) => v).map(([label, value]) => ({ label, value }));
 
-  return { fields, claimed, likely_payable: r0(payable), risks, pending_docs: pending };
+  return {
+    fields, claimed, likely_payable: r0(payable), risks, pending_docs: pending,
+    found, missing, other_photos: others,
+  };
 }
 
 // ── 3. SAY (in the family's language) ────────────────────────
-const LANG: Record<string, string> = { "hi-IN": "Hindi", "te-IN": "Telugu", "en-IN": "English" };
+const LANG: Record<string, string> = {
+  "en-IN": "English", "hi-IN": "Hindi", "te-IN": "Telugu", "ta-IN": "Tamil",
+  "kn-IN": "Kannada", "ml-IN": "Malayalam", "mr-IN": "Marathi",
+  "gu-IN": "Gujarati", "bn-IN": "Bengali", "pa-IN": "Punjabi", "od-IN": "Odia",
+};
 
-function englishSummary(claimed: number, payable: number, risks: Risk[]): string {
+function englishSummary(r: ReturnType<typeof check>): string {
+  const { claimed, likely_payable: payable, risks } = r;
   const bad = risks.filter((r) => r.level !== "ok");
-  let s = `You billed ${inr(claimed)}. About ${inr(payable)} is likely to be paid.`;
+  const names = (l: string[]) => {
+    const n = l.map((t) => PAPER_NAME[t] ?? t);
+    return n.length > 1 ? `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}` : n.join("");
+  };
+  let s = `I found your ${names(r.found)}.`;
+  if (r.missing.length) s += ` Still needed: ${names(r.missing)}.`;
+  if (r.other_photos) s += ` ${r.other_photos} photo${r.other_photos > 1 ? "s were" : " was"} not a hospital paper.`;
+  s += ` You billed ${inr(claimed)}. About ${inr(payable)} is likely to be paid.`;
   if (bad.length) s += ` Watch out: ${bad.slice(0, 2).map((r) => r.title.toLowerCase()).join(", and ")}.`;
   else s += " I found no problems.";
   return s + " The insurer makes the final decision.";
 }
 
 async function localise(report: ReturnType<typeof check>, language: string) {
-  const summary = englishSummary(report.claimed, report.likely_payable, report.risks);
+  const summary = englishSummary(report);
   if (language === "en-IN" || !LANG[language]) return { ...report, spoken_summary: summary };
   const name = LANG[language];
   const input = {
@@ -385,15 +431,22 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json();
     if (body?.warmup) return json({ ok: true });
-    const { language = "en-IN", plan_id = "family", policy_start = null, documents = {} } = body;
-    if (!documents.bill) return json({ error: "bill photo required" }, 400);
+    const { language = "en-IN", plan_id = "family", policy_start = null } = body;
+    const photos: string[] = (Array.isArray(body.photos) ? body.photos : Object.values(body.documents ?? {}))
+      .filter((p: unknown) => typeof p === "string" && p.length > 0)
+      .slice(0, 8);
+    if (!photos.length) return json({ error: "no_photos" }, 400);
     const plan = PLANS[plan_id] ?? PLANS.family;
 
-    const x = await extract(documents);
-    if (!x.readable) {
-      return json({ error: "unreadable", message: "Photos are not clear hospital papers." }, 422);
-    }
-    const report = check(x, plan, policy_start, Boolean(documents.pharmacy));
+    const x = await extract(photos);
+    const found = x.photos.map((p) => p.type);
+    // Outcomes the app speaks about (200, not errors): nothing readable, or
+    // papers but no hospital bill to check yet.
+    // Judge by what was found, not the model's "readable" flag (it said
+    // unreadable for a clear pharmacy bill with no hospital bill).
+    if (!found.some((t) => t !== "other")) return json({ error: "unreadable", found });
+    if (!found.includes("hospital_bill")) return json({ error: "no_bill", found });
+    const report = check(x, plan, policy_start);
     return json(await localise(report, language));
   } catch (e) {
     console.error(e);

@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../core/app_state.dart';
 import '../core/config.dart';
 import '../core/theme.dart';
 import '../models/claim_report.dart';
-import '../services/saathi_voice.dart';
+import '../widgets/cards.dart';
 
-/// Pre-filled claim + pending documents checklist + spoken summary.
+/// The pre-filled claim form and the papers still needed.
 class ClaimSummaryScreen extends StatefulWidget {
   const ClaimSummaryScreen({super.key, required this.report});
   final ClaimReport report;
@@ -14,19 +15,39 @@ class ClaimSummaryScreen extends StatefulWidget {
 }
 
 class _ClaimSummaryScreenState extends State<ClaimSummaryScreen> {
+  // Redraw when the language changes or translated words arrive.
+  void _redraw() {
+    if (mounted) setState(() {});
+  }
 
+  @override
+  void initState() {
+    super.initState();
+    AppState.i.addListener(_redraw);
+  }
+
+  @override
+  void dispose() {
+    AppState.i.removeListener(_redraw);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final r = widget.report;
     final left = r.pendingDocs.where((d) => !d.done).length;
     return Scaffold(
-      appBar: AppBar(title: const Text('Your claim')),
+      appBar: AppBar(title: Text(T.claimForm)),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           children: [
-            Text('PRE-FILLED CLAIM FORM', style: AppTheme.label()),
+            Row(
+              children: [
+                Expanded(child: Text(T.claimFormCaps, style: AppTheme.label(color: Palette.inkDim))),
+                SpeakerButton(text: () => r.spokenSummary, size: 40),
+              ],
+            ),
             const SizedBox(height: 8),
             SCard(
               child: Column(
@@ -51,7 +72,7 @@ class _ClaimSummaryScreenState extends State<ClaimSummaryScreen> {
                   const Divider(height: 20),
                   Row(
                     children: [
-                      Text('Amount claimed', style: AppTheme.body(14, color: Palette.inkDim)),
+                      Text(T.amountClaimed, style: AppTheme.body(14, color: Palette.inkDim)),
                       const Spacer(),
                       Text(rupees(r.claimed), style: AppTheme.money(18)),
                     ],
@@ -62,9 +83,9 @@ class _ClaimSummaryScreenState extends State<ClaimSummaryScreen> {
             const SizedBox(height: 22),
             Row(
               children: [
-                Text('DOCUMENTS STILL NEEDED', style: AppTheme.label()),
+                Text(T.docsNeeded, style: AppTheme.label(color: Palette.inkDim)),
                 const Spacer(),
-                Text('$left left',
+                Text(T.docsLeft(left),
                     style: AppTheme.body(13,
                         w: FontWeight.w800, color: left == 0 ? Palette.ok : Palette.high)),
               ],
@@ -83,28 +104,11 @@ class _ClaimSummaryScreenState extends State<ClaimSummaryScreen> {
                         d.name,
                         style: AppTheme.body(15,
                             w: FontWeight.w600,
-                            color: d.done ? Palette.inkFaint : Palette.heading),
+                            color: d.done ? Palette.inkDim : Palette.heading),
                       ),
                     ),
                 ],
               ),
-            ),
-            const SizedBox(height: 20),
-            OutlinedButton.icon(
-              onPressed: () {
-                SaathiVoice.i.speak(r.spokenSummary);
-              },
-              icon: const Icon(Icons.volume_up_rounded),
-              label: Text('${T.listen} — what to do next'),
-            ),
-            const SizedBox(height: 10),
-            FilledButton.icon(
-              onPressed: left == 0
-                  ? () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                      content: Text('Simulated: claim packet sent to the sample insurer.')))
-                  : null,
-              icon: const Icon(Icons.send_rounded),
-              label: Text(left == 0 ? 'Send to insurer (simulated)' : 'Collect all documents first'),
             ),
           ],
         ),
