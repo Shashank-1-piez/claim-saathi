@@ -13,17 +13,17 @@ abstract final class SlatePalette {
   // Brand
   static const primary = Color(0xFF245568); // buttons, active icons, mic
   static const onPrimary = Color(0xFFFFFFFF);
-  static const primarySoft = Color(0xFFDCE9E8); // soft tinted cards
-  static const primarySoft2 = Color(0xFFC6DADC); // user chat bubble, tracks
+  static const primarySoft = Color(0xFFE3ECE8); // soft tinted cards
+  static const primarySoft2 = Color(0xFFCCDAD6); // user chat bubble, tracks
 
   // Neutrals
-  static const bg = Color(0xFFF5F9F9); // screen background
+  static const bg = Color(0xFFFAF6EF); // screen background: warm cream, as the splash
   static const surface = Color(0xFFFFFFFF); // cards, bars
   static const heading = Color(0xFF071C27); // titles
   static const ink = Color(0xFF123747); // body text
   static const inkDim = Color(0xFF52666E); // secondary text (readable on white + soft)
   static const inkFaint = Color(0xFF91B3B9); // hints, decoration only
-  static const hairline = Color(0xFFE1EBEC); // borders, dividers
+  static const hairline = Color(0xFFEAE2D4); // borders, dividers
   static const shadowBase = Color(0xFF071C27);
 
   // Status (risk levels; always shown with an icon + word too)
@@ -37,10 +37,10 @@ abstract final class SlatePalette {
   static const orb = [Color(0xFF9FE4D9), Color(0xFF245568)];
   static final shadow = shadowBase.withValues(alpha: 0.05);
 
-  // Premium accents: the deep status card and a warm gold highlight.
+  // Brand accents (from the logo): deep teal status card, orange highlight.
   static const deep = Color(0xFF0B2A36);
   static const deep2 = Color(0xFF1D5466);
-  static const gold = Color(0xFFE2B657);
+  static const gold = Color(0xFFE88A2D); // the logo's orange
   static const onDeepDim = Color(0xFFB7CFD3);
   static const hero = LinearGradient(
     begin: Alignment.topLeft,

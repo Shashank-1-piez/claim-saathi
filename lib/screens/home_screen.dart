@@ -572,13 +572,10 @@ class _HomeScreenState extends State<HomeScreen> {
         padding: const EdgeInsets.fromLTRB(20, 8, 14, 6),
         child: Row(
           children: [
-            ValueListenableBuilder<OrbMode>(
-              valueListenable: SaathiVoice.i.mode,
-              builder: (_, m, _) =>
-                  AiOrb(colors: Palette.orb, mode: m, level: SaathiVoice.i.level, size: 30),
-            ),
-            const SizedBox(width: 10),
-            Text('Saathi', style: AppTheme.h(22)),
+            // The brand mark (same as the app icon and splash).
+            Image.asset('assets/brand/logo.png', width: 38, height: 38),
+            const SizedBox(width: 6),
+            Text('Claim Saathi', style: AppTheme.h(22)),
             const Spacer(),
             Semantics(
               button: true,
