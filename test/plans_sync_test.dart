@@ -23,6 +23,7 @@ void main() {
       expect(block, contains('name: "${p.name}"'));
       expect(field('sumInsured'), p.sumInsured);
       expect(field('roomPerDay'), p.roomRentPerDay);
+      expect(field('icuPerDay'), p.icuPerDay);
       expect(field('coPayPct'), p.coPayPct);
       expect(field('waitYears'), p.waitYearsListed);
     });
@@ -34,7 +35,11 @@ void main() {
       final block = policyChat.substring(start, end);
       expect(block, contains('Sum insured ${_rs(p.sumInsured)}'));
       expect(block, contains('Premium ${_rs(p.premiumPerYear)}'));
-      expect(block, contains('Room rent up to ${_rs(p.roomRentPerDay)} per day'));
+      expect(
+          block,
+          contains(p.hasRoomLimit
+              ? 'Room rent up to ${_rs(p.roomRentPerDay)} per day'
+              : 'No room-rent limit'));
       expect(block, contains(p.coPayPct == 0 ? 'No co-payment' : '${p.coPayPct}% co-payment'));
     });
   }

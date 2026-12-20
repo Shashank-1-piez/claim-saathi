@@ -118,6 +118,11 @@ class _ResultScreenState extends State<ResultScreen> {
                                         Text(cuts[k].title,
                                             style: AppTheme.body(15, w: FontWeight.w800, color: Palette.heading)),
                                         Text(cuts[k].reason, style: AppTheme.body(13, color: Palette.inkDim)),
+                                        if (cuts[k].clause.isNotEmpty) ...[
+                                          const SizedBox(height: 3),
+                                          Text(cuts[k].clause,
+                                              style: AppTheme.body(12, w: FontWeight.w600, color: Palette.inkDim)),
+                                        ],
                                       ],
                                     ),
                                   ),
@@ -142,8 +147,15 @@ class _ResultScreenState extends State<ResultScreen> {
                             const Icon(Icons.check_circle_rounded, color: Palette.ok, size: 20),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: Text(x.title,
-                                  style: AppTheme.body(14, w: FontWeight.w700, color: Palette.heading)),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(x.title,
+                                      style: AppTheme.body(14, w: FontWeight.w700, color: Palette.heading)),
+                                  if (x.clause.isNotEmpty)
+                                    Text(x.clause, style: AppTheme.body(12, color: Palette.inkDim)),
+                                ],
+                              ),
                             ),
                           ],
                         ),
@@ -209,6 +221,10 @@ class _FixCard extends StatelessWidget {
                     Text(risk.title, style: AppTheme.body(16, w: FontWeight.w800, color: Palette.heading)),
                     const SizedBox(height: 2),
                     Text(risk.reason, style: AppTheme.body(14, color: Palette.inkDim)),
+                    if (risk.clause.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(risk.clause, style: AppTheme.body(12, w: FontWeight.w600, color: Palette.inkDim)),
+                    ],
                     if (risk.fix.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Text(risk.fix, style: AppTheme.body(14, w: FontWeight.w700, color: Palette.primary)),

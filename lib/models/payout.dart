@@ -88,7 +88,7 @@ class Payout {
   factory Payout.of(Plan plan, Scenario s) {
     final cuts = <Cut>[];
     num cut = 0;
-    if (s.roomPerDay > plan.roomRentPerDay) {
+    if (plan.hasRoomLimit && s.roomPerDay > plan.roomRentPerDay) {
       final ratio = plan.roomRentPerDay / s.roomPerDay;
       final linked = s.room + s.doctor + s.nursing + s.tests + s.procedure;
       final amt = (linked * (1 - ratio)).round();

@@ -34,8 +34,8 @@ async function translateChunk(texts: string[], name: string): Promise<string[]> 
             `everyday ${name}, written in native ${name} script, for families in small ` +
             `towns. Translate every item, including short labels and ALL-CAPS headings ` +
             `(write those normally in ${name}). Only these stay unchanged: numbers, ₹ ` +
-            `amounts, the name "Saathi" and plan names (Saathi Family, Saathi Basic, ` +
-            `Saathi Senior). A common insurance word (policy, claim, bill) may be written ` +
+            `amounts, the name "Saathi" and plan names (Arogya Parivar, Jan Suraksha, ` +
+            `Ashirwad Senior, Prime Care Plus, Gramin Bachat, Sampoorna Parivar). A common insurance word (policy, claim, bill) may be written ` +
             `in ${name} script the way people say it. Input is a JSON array of strings. ` +
             `Return ONLY a JSON array of the same length and order.`,
         },

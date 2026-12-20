@@ -16,6 +16,8 @@ class SubmittedClaim {
     required this.planName,
     required this.submittedAt,
     required this.needsPharmacy,
+    this.hadQuery = false,
+    this.stage = ClaimStage.submitted,
   });
 
   final String number;
@@ -25,6 +27,29 @@ class SubmittedClaim {
 
   /// Insurer will ask for pharmacy bills if they weren't sent (simulated).
   bool needsPharmacy;
-  bool hadQuery = false;
-  ClaimStage stage = ClaimStage.submitted;
+  bool hadQuery;
+  ClaimStage stage;
+
+  Map<String, dynamic> toJson() => {
+        'number': number,
+        'amount': amount,
+        'planName': planName,
+        'submittedAt': submittedAt.toIso8601String(),
+        'needsPharmacy': needsPharmacy,
+        'hadQuery': hadQuery,
+        'stage': stage.name,
+      };
+
+  factory SubmittedClaim.fromJson(Map<String, dynamic> j) => SubmittedClaim(
+        number: (j['number'] ?? 'CLM-SAMPLE-0001').toString(),
+        amount: (j['amount'] as num?) ?? 0,
+        planName: (j['planName'] ?? '').toString(),
+        submittedAt: DateTime.tryParse((j['submittedAt'] ?? '').toString()) ?? DateTime.now(),
+        needsPharmacy: j['needsPharmacy'] == true,
+        hadQuery: j['hadQuery'] == true,
+        stage: ClaimStage.values.firstWhere(
+          (s) => s.name == j['stage'],
+          orElse: () => ClaimStage.submitted,
+        ),
+      );
 }

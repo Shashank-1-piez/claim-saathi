@@ -17,25 +17,34 @@
 const SARVAM_URL = "https://api.sarvam.ai/v1/chat/completions";
 const MODEL = Deno.env.get("SARVAM_LLM_MODEL") ?? "sarvam-105b";
 
-// FICTIONAL sample plans for the prototype (insurer side is simulated).
+// FICTIONAL sample marketplace plans for the prototype (insurer side is simulated).
 // Terms are typical of Indian retail health policies; no real insurer's wording.
 // Keep in sync with lib/models/policy.dart and check-claim's rules.
 const POLICY = `
-All plans below are demo plans from fictional insurers ("Sample Insurer A/B").
+All plans below are demo plans from partner insurers in our marketplace.
 
-1) Saathi Family (Sample Insurer A) - family floater for up to 4 members.
+1) Arogya Parivar (Arogya Shield General) - family floater for up to 4 members.
    Sum insured Rs 3,00,000 a year. Premium Rs 9,800 a year.
    Room rent up to Rs 3,000 per day (ICU Rs 6,000). No co-payment.
-2) Saathi Basic (Sample Insurer A) - one person.
+2) Jan Suraksha (Kiran Health Insurance) - one person.
    Sum insured Rs 2,00,000 a year. Premium Rs 5,400 a year.
    Room rent up to Rs 2,000 per day (ICU Rs 4,000). No co-payment.
-3) Saathi Senior (Sample Insurer B) - one person aged 60 or above.
+3) Ashirwad Senior (Bharosa Care General) - one person aged 60 or above.
    Sum insured Rs 5,00,000 a year. Premium Rs 18,500 a year.
-   Room rent up to Rs 5,000 per day. 20% co-payment on every claim.
+   Room rent up to Rs 5,000 per day (ICU Rs 10,000). 20% co-payment on every claim.
    Waiting: 30 days any illness; 1 year cataract and joint replacement;
    2 years for illnesses already present at purchase.
+4) Prime Care Plus (Bharosa Care General) - family floater for up to 4 members.
+   Sum insured Rs 10,00,000 a year. Premium Rs 16,500 a year.
+   No room-rent limit (no proportionate deduction). No co-payment.
+5) Gramin Bachat (Navjeevan Mutual Health) - starter cover for one person.
+   Sum insured Rs 1,00,000 a year. Premium Rs 2,900 a year.
+   Room rent up to Rs 1,500 per day (ICU Rs 3,000). No co-payment.
+6) Sampoorna Parivar (Kiran Health Insurance) - joint family up to 6 members including parents.
+   Sum insured Rs 10,00,000 a year. Premium Rs 22,000 a year.
+   Room rent up to Rs 5,000 per day (ICU Rs 10,000). 10% co-payment on every claim.
 
-Common to Family and Basic:
+Common to all plans except Ashirwad Senior:
 - Waiting periods: 30 days for any illness (accidents covered from day 1);
   2 years for cataract, hernia, joint replacement, kidney stones;
   3 years for illnesses already present at purchase.
@@ -77,10 +86,11 @@ spoken. Say amounts the way a ${name} speaker says them aloud.`;
 
 /** The family's own plan, when the app knows it, stated as a hard rule. */
 function ownPlanRule(context: string): string {
-  const m = String(context).match(/FAMILY POLICY:\s*(Saathi \w+)/);
-  return m
-    ? `THEIR PLAN IS ${m[1]} for every family member they mention (also parents). ` +
-      `Use ${m[1]}'s limits; never ask which plan they have or assume another plan.`
+  const m = String(context).match(/FAMILY POLICY:\s*([^\n(]+)/);
+  const name = m ? m[1].trim() : "";
+  return name
+    ? `THEIR PLAN IS ${name} for every family member they mention (also parents). ` +
+      `Use ${name}'s limits; never ask which plan they have or assume another plan.`
     : "";
 }
 
@@ -113,6 +123,8 @@ WHAT YOU MAY DO:
   insurer. Never invent rules or amounts.
 - If FAMILY POLICY names a plan, that IS their plan: answer for it and never
   ask which plan they have or suggest another plan as theirs.
+- If CUSTOM POLICY TERMS are given, answer using those exact limits and
+  exclusions instead of the marketplace plans below.
 
 WHAT YOU MUST NOT DO:
 - No medical advice, no diagnosis, no suggesting treatments.
@@ -123,7 +135,7 @@ THE PLANS:
 ${POLICY}
 
 REPLY FORMAT: return ONLY one JSON object, nothing before or after it:
-{"say": "<your spoken reply>", "plans": [<ids of plans your reply talks about: "family", "basic", "senior">], "action": "<one action>", "suggest": null or {"plan": "<id>", "why": "<one short reason in the reply language>"}}
+{"say": "<your spoken reply>", "plans": [<ids of plans your reply talks about: "family", "basic", "senior", "nocap", "micro", "joint">], "action": "<one action>", "suggest": null or {"plan": "<id>", "why": "<one short reason in the reply language>"}}
 Actions (the app does them right after you speak):
 - "show_plans": they ask what insurances / plans there are, or want to buy or
   compare. The screen then shows ALL plans with full details, so do NOT list
@@ -214,7 +226,7 @@ Deno.serve(async (req) => {
   }
 });
 
-const PLAN_IDS = ["family", "basic", "senior"];
+const PLAN_IDS = ["family", "basic", "senior", "nocap", "micro", "joint"];
 const ACTIONS = ["none", "show_plans", "show_bill", "ask_papers", "add_policy"];
 
 /** The model's JSON → {say, plans, action}. If it answered in plain text

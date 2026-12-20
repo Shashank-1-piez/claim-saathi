@@ -29,4 +29,10 @@ void main() {
     expect(Payout.of(Plan.byId('family'), _s(ScenarioId.cataract)).waitYears, 2);
     expect(Payout.of(Plan.byId('senior'), _s(ScenarioId.cataract)).waitYears, 1);
   });
+
+  test('no-room-cap plan has zero room cut on heart stent', () {
+    final nocap = Payout.of(Plan.byId('nocap'), _s(ScenarioId.heart));
+    expect(nocap.cuts.map((c) => c.kind), [CutKind.nonMedical]);
+    expect(nocap.planPays, 320000);
+  });
 }

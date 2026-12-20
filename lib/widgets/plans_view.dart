@@ -6,11 +6,12 @@ import '../core/theme.dart';
 import '../models/policy.dart';
 import 'cards.dart';
 
-/// All insurance plans, INSIDE the main screen (no pop-up sheets). Saathi opens
-/// it when the family asks what insurances there are, and marks the plan it
-/// suggests with the reason. Every card: speaker (tap = explain, tap = stop),
-/// "what would it pay", and choose / "I already have this" right on the card.
-class PlansView extends StatelessWidget {
+enum _PlanFilter { all, family, senior, budget, noCap }
+
+/// All insurance plans across partner insurers, INSIDE the main screen (no pop-up sheets).
+/// Saathi opens it when the family asks what insurances there are, and pins the plan it
+/// suggests with the reason.
+class PlansView extends StatefulWidget {
   const PlansView({
     super.key,
     required this.suggestId,
@@ -27,10 +28,36 @@ class PlansView extends StatelessWidget {
   final void Function(Plan plan, DateTime since) onHave;
 
   @override
+  State<PlansView> createState() => _PlansViewState();
+}
+
+class _PlansViewState extends State<PlansView> {
+  _PlanFilter _filter = _PlanFilter.all;
+
+  bool _matches(Plan p) => switch (_filter) {
+        _PlanFilter.all => true,
+        _PlanFilter.family => p.id == 'family' || p.id == 'nocap' || p.id == 'joint',
+        _PlanFilter.senior => p.id == 'senior' || p.id == 'joint',
+        _PlanFilter.budget => p.premiumPerYear <= 6000,
+        _PlanFilter.noCap => !p.hasRoomLimit,
+      };
+
+  @override
   Widget build(BuildContext context) {
+    final ordered = [
+      for (final p in Plan.all) if (p.id == widget.suggestId) p,
+      for (final p in Plan.all) if (p.id != widget.suggestId) p,
+    ];
     final plans = [
-      for (final p in Plan.all) if (p.id == suggestId) p,
-      for (final p in Plan.all) if (p.id != suggestId) p,
+      for (final p in ordered)
+        if (_matches(p)) p,
+    ];
+    final chips = [
+      (_PlanFilter.all, T.filterAll),
+      (_PlanFilter.family, T.filterFamily),
+      (_PlanFilter.senior, T.filterSenior),
+      (_PlanFilter.budget, T.filterBudget),
+      (_PlanFilter.noCap, T.filterNoCap),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -39,15 +66,15 @@ class PlansView extends StatelessWidget {
           children: [
             IconButton(
               tooltip: T.back,
-              onPressed: onClose,
+              onPressed: widget.onClose,
               icon: const Icon(Icons.arrow_back_rounded),
             ),
             Expanded(child: Text(T.insurances, style: AppTheme.h(22))),
           ],
         ),
-        if (suggestId == null && AppState.i.policy == null)
+        if (widget.suggestId == null && AppState.i.policy == null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -59,14 +86,37 @@ class PlansView extends StatelessWidget {
               ],
             ),
           ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Row(
+            children: [
+              for (final (f, label) in chips) ...[
+                ChoiceChip(
+                  label: Text(label),
+                  selected: _filter == f,
+                  showCheckmark: false,
+                  selectedColor: Palette.primary,
+                  backgroundColor: Palette.surface,
+                  side: const BorderSide(color: Palette.primarySoft2),
+                  labelStyle: AppTheme.body(13,
+                      w: FontWeight.w700,
+                      color: _filter == f ? Palette.onPrimary : Palette.heading),
+                  onSelected: (_) => setState(() => _filter = f),
+                ),
+                const SizedBox(width: 8),
+              ],
+            ],
+          ),
+        ),
         for (final p in plans) ...[
           PlanTile(
             key: ValueKey('plan-${p.id}'),
             plan: p,
-            suggested: p.id == suggestId,
-            why: p.id == suggestId ? suggestWhy : '',
-            onBuy: () => onBuy(p),
-            onHave: (since) => onHave(p, since),
+            suggested: p.id == widget.suggestId,
+            why: p.id == widget.suggestId ? widget.suggestWhy : '',
+            onBuy: () => widget.onBuy(p),
+            onHave: (since) => widget.onHave(p, since),
           ),
           const SizedBox(height: 12),
         ],
@@ -156,7 +206,7 @@ class _PlanTileState extends State<PlanTile> {
                 ),
                 SpeakerButton(
                   id: 'plan:${p.id}',
-                  text: () => '${planSentence(p)} ${T.roomTip}',
+                  text: () => '${planSentence(p)} ${p.hasRoomLimit ? T.roomTip : T.noRoomCapTip}',
                 ),
               ],
             ),
@@ -167,7 +217,7 @@ class _PlanTileState extends State<PlanTile> {
                 const SizedBox(width: 8),
                 _stat(T.cover, rupees(p.sumInsured)),
                 const SizedBox(width: 8),
-                _stat(T.roomDay, rupees(p.roomRentPerDay)),
+                _stat(T.roomDay, p.hasRoomLimit ? rupees(p.roomRentPerDay) : T.noRoomCap),
               ],
             ),
             if (p.coPayPct > 0) ...[

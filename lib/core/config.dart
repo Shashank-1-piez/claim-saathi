@@ -212,12 +212,32 @@ class T {
   static String get yourCover => _p('మీ కవర్', 'आपका कवर', 'YOUR COVER');
   static String get seePlans => _p('ప్లాన్లు చూడండి', 'प्लान देखें', 'See plans');
   static String get otherPlan => _p('వేరే ప్లాన్ ఎంచుకోండి', 'दूसरा प्लान चुनें', 'Choose another plan');
+  static String get uploadMyPolicy => _p('మీ పాలసీ అప్‌లోడ్ చేయండి', 'अपनी पॉलिसी अपलोड करें', 'Upload your policy');
+  static String get readingPolicy => _p('మీ పాలసీ చదువుతున్నాను…', 'आपकी पॉलिसी पढ़ रही हूँ…', 'Reading your policy…');
+  static String get couldNotReadPolicy => _p(
+      'పాలసీ చదవలేకపోయాను. స్పష్టమైన ఫోటో తీసి మళ్ళీ ప్రయత్నించండి.',
+      'पॉलिसी साफ़ नहीं पढ़ी गई। साफ़ फोटो लेकर फिर कोशिश करें।',
+      'Could not read that policy. Please upload a clearer photo.');
+  static String get policyUploadPrivacy => _p(
+      'మీ పాలసీ నియమాలు తీయడానికి మాత్రమే చదువుతాం. ఫోటోలు సేవ్ చేయము.',
+      'सिर्फ़ पॉलिसी नियम निकालने के लिए पढ़ेंगे। फोटो सेव नहीं होतीं।',
+      'Read only to extract your policy limits. Photos are not saved.');
+  static String policyUploaded(String plan) => _p(
+      '$plan సేవ్ అయింది! ఇప్పుడు బిల్ చెక్ లేదా ప్రశ్న అడగండి.',
+      '$plan सेव हो गई! अब बिल जाँचें या सवाल पूछें।',
+      '$plan saved! Now check a bill or ask any question.');
   static String get chatPrivacy => _p('మాటలు & ప్రైవసీ', 'बातें और प्राइवेसी', 'Chat & privacy');
   static String get photosNeverSaved => _p(
       'బిల్ ఫోటోలు ఎప్పుడూ ఫోన్‌లో దాచము. మాటలు ఈ ఫోన్‌లోనే ఉంటాయి.',
       'बिल की फोटो कभी सेव नहीं होतीं। बातें सिर्फ़ इसी फ़ोन पर रहती हैं।',
       'Bill photos are never saved. Chat stays only on this phone.');
   static String get help => _p('సహాయం', 'मदद', 'Help');
+  static String get demo => _p('డెమో', 'डेमो', 'Demo');
+  static String get freshStart => _p(
+      'కొత్తగా మొదలుపెట్టండి (మాటలు, బిల్, క్లెయిమ్ తొలగించు)',
+      'नई शुरुआत करें (बातें, बिल, क्लेम मिटाएँ)',
+      'Fresh start (clear chat, bill, claim)');
+  static String get addAnotherPhoto => _p('ఇంకో ఫోటో తీయండి', 'एक और फोटो लें', 'Take another');
   static String get prototypeNote => _p(
       'ప్రోటోటైప్ · శాంపిల్ ప్లాన్లు · ఇన్సూరర్ సిమ్యులేట్',
       'प्रोटोटाइप · सैंपल प्लान · इंश्योरर सिम्युलेटेड',
@@ -255,6 +275,10 @@ class T {
   static String earlier(int n) => _p('ముందు మాటలు ($n)', 'पहले की बातें ($n)', 'Earlier ($n)');
   static String get hideEarlier => _p('దాచు', 'छिपाएँ', 'Hide earlier');
   static String get clearHistory => _p('మాటలన్నీ తొలగించు', 'सारी बातें मिटाएँ', 'Clear history');
+  static String get newChat => _p('కొత్త సంభాషణ', 'नई बातचीत', 'New chat');
+  static String get pastChats => _p('పాత మాటలు', 'पुरानी बातें', 'Past chats');
+  static String get noPastChats => _p('ఇంకా పాత మాటలు లేవు.', 'अभी कोई पुरानी बात नहीं है।', 'No past chats yet.');
+  static String turnsCount(int n) => _p('$n సందేశాలు', '$n संदेश', '$n turn${n == 1 ? '' : 's'}');
   static String get clearConfirm => _p('ఈ ఫోన్ నుండి అన్ని మాటలు తొలగించాలా?', 'इस फ़ोन से सारी बातें मिटानी हैं?', 'Delete all past chat from this phone?');
   static String get clearYes => _p('తొలగించు', 'मिटाएँ', 'Delete');
   static String get billCheck => _p('మీ బిల్ చెక్', 'आपका बिल चेक', 'YOUR BILL CHECK');
@@ -280,15 +304,22 @@ class T {
   static String get brainError => _p('క్షమించండి, ఇప్పుడు జవాబు రాలేదు. మళ్ళీ అడగండి.',
       'माफ़ कीजिए, अभी जवाब नहीं मिला। फिर से पूछिए।', "Sorry, I couldn't get an answer just now. Please ask again.");
   static String get plansIntro => _p(
-      'ఇవి మా మూడు ప్లాన్లు. ఒకటి నొక్కితే అది నిజంగా ఎంత చెల్లిస్తుందో చూపిస్తాను.',
-      'ये हमारे तीन प्लान हैं। किसी पर दबाइए, मैं दिखाऊँगी वह असल में कितना देता है।',
-      'Here are our three plans. Tap one and I will show what it really pays.');
+      'ఇవి భాగస్వామ్య ఇన్సూరర్ల ప్లాన్లు. ఒకటి నొక్కితే అది నిజంగా ఎంత చెల్లిస్తుందో చూపిస్తాను.',
+      'ये पार्टनर बीमा कंपनियों के प्लान हैं। किसी पर दबाइए, मैं दिखाऊँगी वह असल में कितना देता है।',
+      'Here are plans from our partner insurers. Tap one and I will show what it really pays.');
+  static String get noRoomCap => _p('పరిమితి లేదు', 'कोई लिमिट नहीं', 'No limit');
+  static String get filterAll => _p('అన్నీ', 'सभी', 'All');
+  static String get filterFamily => _p('కుటుంబం', 'परिवार', 'Family');
+  static String get filterSenior => _p('సీనియర్', 'सीनियर', 'Senior');
+  static String get filterBudget => _p('బడ్జెట్', 'बजट', 'Budget');
+  static String get filterNoCap => _p('రూమ్ లిమిట్ లేదు', 'नो रूम लिमिट', 'No room cap');
 
   // ── Plan + payout cards ──────────────────────────────────────────────────
   static String get cost => _p('ఖర్చు', 'कीमत', 'Cost');
   static String get cover => _p('కవర్', 'कवर', 'Cover');
   static String get roomDay => _p('గది / రోజు', 'कमरा / दिन', 'Room / day');
   static String get perYear => _p('/సం.', '/साल', '/yr');
+  static String get coPay => _p('కో-పే', 'को-पे', 'Co-pay');
   static String coPayNote(int pct) => _p('మీరు $pct% కో-పే కడతారు', 'आप $pct% को-पे देंगे', 'You pay $pct% co-pay');
   static String get whatItPays => _p('ఎంత చెల్లిస్తుంది · ఉదాహరణ', 'कितना देगा · उदाहरण', 'WHAT IT WOULD PAY · EXAMPLE');
   static String get scDengue => _p('డెంగ్యూ', 'डेंगू', 'Dengue');
@@ -315,6 +346,8 @@ class T {
       'Paid only after $years year${years == 1 ? '' : 's'} of the policy.');
   static String get roomTip => _p('రోజుకు లిమిట్ లోపు గది తీసుకుంటే ఇంకేమీ కట్ కాదు.',
       'लिमिट के अंदर कमरा लें तो और कुछ नहीं कटेगा।', 'Pick a room within the daily limit and nothing else is cut.');
+  static String get noRoomCapTip => _p('ఈ ప్లాన్‌లో గది అద్దె పరిమితి లేదు.',
+      'इस प्लान में कमरे के किराए की कोई लिमिट नहीं है।', 'This plan has no daily room-rent limit.');
   static String payoutSay(String plan, String illness, String bill, String pays, String you) => _p(
       '$plan తో, $illness కి $bill బిల్ అయితే ప్లాన్ $pays చెల్లిస్తుంది, మీరు $you కడతారు.',
       '$plan के साथ, $illness का बिल $bill हो तो प्लान $pays देगा और आप $you देंगे।',

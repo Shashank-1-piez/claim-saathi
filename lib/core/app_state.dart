@@ -35,10 +35,13 @@ class AppState extends ChangeNotifier {
   // ── Saved on the phone (survives restarts) ───────────────────────────────
   // Prototype: a small JSON file in app storage. Only the policy is kept
   // (plan, number, start date); bill photos are never saved.
+  Future<void> _io = Future.value();
+
   Future<File> _file() async =>
       File('${(await getApplicationDocumentsDirectory()).path}/saathi_policy.json');
 
   Future<void> load() async {
+    await _io;
     try {
       final f = await _file();
       if (!await f.exists()) return;
@@ -48,29 +51,45 @@ class AppState extends ChangeNotifier {
       if (p is Map) policy = Policy.fromJson(Map<String, dynamic>.from(p));
       final r = j['report'];
       if (r is Map) report = ClaimReport.fromJson(Map<String, dynamic>.from(r));
+      final c = j['claim'];
+      if (c is Map) {
+        claim = SubmittedClaim.fromJson(Map<String, dynamic>.from(c));
+        if (claim!.stage != ClaimStage.paid) _schedule();
+      }
       notifyListeners();
     } catch (e) {
       debugPrint('💾 load policy failed: $e');
     }
   }
 
-  Future<void> _save() async {
-    try {
-      final f = await _file();
-      final p = policy;
-      if (p == null) {
-        if (await f.exists()) await f.delete();
-      } else {
-        // The last bill check stays too, so "how much will I get?" still
-        // works after the app is closed. Photos are never saved.
-        await f.writeAsString(jsonEncode({
-          'policy': p.toJson(),
-          if (report != null) 'report': report!.raw,
-        }));
+  Future<void> _save() {
+    final p = policy;
+    final payload = p == null
+        ? null
+        : jsonEncode({
+            'policy': p.toJson(),
+            if (report != null) 'report': report!.raw,
+            if (claim != null) 'claim': claim!.toJson(),
+          });
+    final next = _io.then((_) async {
+      try {
+        final f = await _file();
+        final tmp = File('${f.path}.tmp');
+        if (payload == null) {
+          if (await tmp.exists()) await tmp.delete();
+          if (await f.exists()) await f.delete();
+        } else {
+          // The last bill check stays too, so "how much will I get?" still
+          // works after the app is closed. Photos are never saved.
+          await tmp.writeAsString(payload, flush: true);
+          await tmp.rename(f.path);
+        }
+      } catch (e) {
+        debugPrint('💾 save policy failed: $e');
       }
-    } catch (e) {
-      debugPrint('💾 save policy failed: $e');
-    }
+    });
+    _io = next.catchError((_) {});
+    return next;
   }
 
   /// Everything Saathi knows right now, sent with every question so the AI
@@ -83,6 +102,18 @@ class AppState extends ChangeNotifier {
         ? 'FAMILY POLICY: none saved in the app yet.'
         : 'FAMILY POLICY: ${p.plan.name} (id ${p.plan.id}), started ${p.sinceIso}, '
             'policy no. ${p.number}.');
+    if (p != null && p.plan.id == 'custom') {
+      final pl = p.plan;
+      b.writeln(
+        'CUSTOM POLICY TERMS (from the family\'s uploaded policy; trust these exact limits): '
+        'Insurer ${pl.insurer}, sum insured ${rupees(pl.sumInsured)}, '
+        'room rent limit ${pl.hasRoomLimit ? "${rupees(pl.roomRentPerDay)}/day" : "no daily limit"}, '
+        'ICU limit ${pl.hasIcuLimit ? "${rupees(pl.icuPerDay)}/day" : "no daily limit"}, '
+        'co-pay ${pl.coPayPct}%, specific waiting ${pl.waitYearsListed} yrs, '
+        'pre-existing waiting ${pl.preExistingYears} yrs'
+        '${pl.notCovered.isNotEmpty ? ", exclusions: ${pl.notCovered.join(", ")}" : ""}.',
+      );
+    }
     if (hospital != null) b.writeln('IN HOSPITAL NOW: yes.');
     final r = report;
     if (r != null) {
@@ -131,11 +162,15 @@ class AppState extends ChangeNotifier {
         since: since,
       ));
 
+  void setCustomPolicy(Policy p) => _setPolicy(p);
+
   void removePolicy() => _setPolicy(null);
 
   void _setPolicy(Policy? p) {
+    _claimTimer?.cancel();
     policy = p;
     report = null; // an old bill check was against another plan
+    claim = null;
     papers.clear();
     _save();
     notifyListeners();
@@ -177,12 +212,21 @@ class AppState extends ChangeNotifier {
     _claimTimer?.cancel();
     claim = null;
     hospital = null;
+    _save();
     notifyListeners();
   }
 
   /// Forget the bill check and photos (history cleared).
   void clearBillCheck() {
     report = null;
+    papers.clear();
+    _save();
+    notifyListeners();
+  }
+
+  /// Sync active bill report when reopening a saved chat session.
+  void restoreReport(ClaimReport? r) {
+    report = r;
     papers.clear();
     _save();
     notifyListeners();
@@ -209,6 +253,7 @@ class AppState extends ChangeNotifier {
       needsPharmacy: r.missing.contains('pharmacy_bill'),
     );
     hospital = null;
+    _save();
     _schedule();
     notifyListeners();
   }
@@ -220,6 +265,7 @@ class AppState extends ChangeNotifier {
     if (c == null) return;
     c.needsPharmacy = false;
     if (c.stage == ClaimStage.query) c.stage = ClaimStage.received;
+    _save();
     _schedule();
     notifyListeners();
   }
@@ -248,6 +294,7 @@ class AppState extends ChangeNotifier {
           _claimTimer?.cancel();
           return;
       }
+      _save();
       notifyListeners();
     });
   }

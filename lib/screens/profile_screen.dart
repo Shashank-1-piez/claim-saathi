@@ -1,9 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/config.dart';
 import '../core/theme.dart';
+import '../models/chat_log.dart';
 import '../models/policy.dart';
+import '../services/backend.dart';
+import '../services/saathi_voice.dart';
+import '../widgets/pick_photo.dart';
 
 /// Everything that isn't the conversation lives here: language, the family's
 /// insurance (on/off for the demo), chat history, privacy, help.
@@ -15,12 +21,16 @@ class ProfileScreen extends StatefulWidget {
     required this.onFreshStart,
     required this.onShowPlans,
     required this.onInsurance,
+    this.onNewChat,
+    this.onOpenSession,
   });
 
   final Future<void> Function() onClearChat;
   final Future<void> Function() onFreshStart;
   final VoidCallback onShowPlans; // pops back and opens the Insurances view
   final Future<void> Function(bool on) onInsurance;
+  final Future<void> Function()? onNewChat;
+  final Future<void> Function(String id)? onOpenSession;
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -29,8 +39,51 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
   bool _confirmClear = false;
   bool _showHelp = false;
+  bool _scanningPolicy = false;
+  String? _policyMsg;
+  String? _policyErr;
 
   AppState get _s => AppState.i;
+
+  Future<void> _uploadPolicy() async {
+    if (_scanningPolicy) return;
+    if (!Backend.i.ready) {
+      setState(() {
+        _policyMsg = null;
+        _policyErr = T.notSetUp;
+      });
+      return;
+    }
+    final photos = await pickPapers(context);
+    if (photos.isEmpty || !mounted) return;
+    setState(() {
+      _scanningPolicy = true;
+      _policyMsg = null;
+      _policyErr = null;
+    });
+    try {
+      final res = await Backend.i.scanPolicy(
+        photos: photos,
+        language: AppLang.current.code,
+      );
+      if (!mounted) return;
+      final scanned = res.policy;
+      if (scanned == null) {
+        setState(() => _policyErr = T.couldNotReadPolicy);
+        return;
+      }
+      _s.setCustomPolicy(scanned);
+      setState(() => _policyMsg = T.policyUploaded(scanned.plan.name));
+      if (res.spokenSummary.trim().isNotEmpty) {
+        unawaited(SaathiVoice.i.speak(res.spokenSummary));
+      }
+    } catch (e) {
+      debugPrint('📄 scan-policy failed: $e');
+      if (mounted) setState(() => _policyErr = T.couldNotReadPolicy);
+    } finally {
+      if (mounted) setState(() => _scanningPolicy = false);
+    }
+  }
 
   void _redraw() {
     if (mounted) setState(() {});
@@ -122,10 +175,47 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   if (p != null) ...[
                     const Divider(color: Palette.hairline),
                     _row(Icons.badge_outlined, T.policyNo, p.number),
-                    _row(Icons.bed_outlined, T.roomDay, rupees(p.plan.roomRentPerDay)),
+                    _row(Icons.bed_outlined, T.roomDay,
+                        p.plan.hasRoomLimit ? rupees(p.plan.roomRentPerDay) : T.noRoomCap),
+                    if (p.plan.coPayPct > 0)
+                      _row(Icons.percent_rounded, T.coPay, '${p.plan.coPayPct}%'),
                     _row(Icons.apartment_rounded, p.plan.insurer, p.plan.forWhom),
                   ],
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _scanningPolicy ? null : _uploadPolicy,
+                    style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                    icon: _scanningPolicy
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.upload_file_rounded),
+                    label: Text(_scanningPolicy ? T.readingPolicy : T.uploadMyPolicy),
+                  ),
                   const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      const Icon(Icons.lock_outline_rounded, size: 14, color: Palette.ok),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(T.policyUploadPrivacy,
+                            style: AppTheme.body(12, color: Palette.inkDim)),
+                      ),
+                    ],
+                  ),
+                  if (_policyMsg != null) ...[
+                    const SizedBox(height: 8),
+                    Text(_policyMsg!,
+                        style: AppTheme.body(13, w: FontWeight.w700, color: Palette.ok)),
+                  ],
+                  if (_policyErr != null) ...[
+                    const SizedBox(height: 8),
+                    Text(_policyErr!,
+                        style: AppTheme.body(13, w: FontWeight.w700, color: Palette.high)),
+                  ],
+                  const SizedBox(height: 4),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
@@ -156,7 +246,78 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ],
                   ),
+                  if (ChatLog.i.exchanges.isNotEmpty && widget.onNewChat != null) ...[
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () async {
+                          await widget.onNewChat!();
+                          if (context.mounted) Navigator.of(context).pop();
+                        },
+                        icon: const Icon(Icons.add_comment_outlined),
+                        label: Text(T.newChat),
+                      ),
+                    ),
+                  ],
+                  const Divider(color: Palette.hairline),
+                  Text(T.pastChats.toUpperCase(), style: AppTheme.label(color: Palette.inkDim)),
                   const SizedBox(height: 6),
+                  if (ChatLog.i.past.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(T.noPastChats, style: AppTheme.body(13, color: Palette.inkDim)),
+                    )
+                  else
+                    for (final s in ChatLog.i.past)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: widget.onOpenSession == null
+                              ? null
+                              : () async {
+                                  await widget.onOpenSession!(s.id);
+                                  if (context.mounted) Navigator.of(context).pop();
+                                },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.history_rounded, size: 18, color: Palette.primary),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        s.title.isNotEmpty ? s.title : s.deriveTitle(),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppTheme.body(14, w: FontWeight.w700, color: Palette.heading),
+                                      ),
+                                      Text(
+                                        '${_date(s.updatedAt)} · ${T.turnsCount(s.exchanges.length)}',
+                                        style: AppTheme.body(12, color: Palette.inkDim),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: T.clearYes,
+                                  onPressed: () async {
+                                    await ChatLog.i.deleteSession(s.id);
+                                    if (mounted) setState(() {});
+                                  },
+                                  icon: const Icon(Icons.close_rounded, size: 18, color: Palette.inkDim),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  const SizedBox(height: 2),
                   if (_confirmClear)
                     Row(
                       children: [
@@ -217,7 +378,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             ),
             // Presenter: start the next demo run from a clean screen.
-            _section('DEMO'),
+            _section(T.demo),
             _card(
               child: Align(
                 alignment: Alignment.centerLeft,
@@ -227,7 +388,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     if (context.mounted) Navigator.of(context).pop();
                   },
                   icon: const Icon(Icons.restart_alt_rounded),
-                  label: const Text('Fresh start (clear chat, bill, claim)'),
+                  label: Text(T.freshStart),
                 ),
               ),
             ),

@@ -61,8 +61,8 @@ String payoutSentence(Payout p) => p.waitYears > 0
     : T.payoutSay(p.plan.name, illnessName(p.scenario.id), rupees(p.bill), rupees(p.planPays), rupees(p.youPay));
 
 String planSentence(Plan p) =>
-    '${p.name}: ${T.cover} ${rupees(p.sumInsured)}, ${T.cost} ${rupees(p.premiumPerYear)}${T.perYear}, '
-    '${T.roomDay} ${rupees(p.roomRentPerDay)}.${p.coPayPct > 0 ? ' ${T.coPayNote(p.coPayPct)}.' : ''}';
+    '${p.name} (${p.insurer}): ${T.cover} ${rupees(p.sumInsured)}, ${T.cost} ${rupees(p.premiumPerYear)}${T.perYear}, '
+    '${T.roomDay} ${p.hasRoomLimit ? rupees(p.roomRentPerDay) : T.noRoomCap}.${p.coPayPct > 0 ? ' ${T.coPayNote(p.coPayPct)}.' : ''}';
 
 /// A plan: cost, cover, room limit, listen, and (if not owned) buy.
 class PlanCard extends StatelessWidget {
@@ -107,7 +107,7 @@ class PlanCard extends StatelessWidget {
               const SizedBox(width: 8),
               _stat(T.cover, rupees(plan.sumInsured)),
               const SizedBox(width: 8),
-              _stat(T.roomDay, rupees(plan.roomRentPerDay)),
+              _stat(T.roomDay, plan.hasRoomLimit ? rupees(plan.roomRentPerDay) : T.noRoomCap),
             ],
           ),
           if (plan.coPayPct > 0) ...[
@@ -165,7 +165,9 @@ class _PayoutCardState extends State<PayoutCard> {
   Widget build(BuildContext context) {
     final s = Scenario.all.firstWhere((x) => x.id == _id);
     final p = Payout.of(widget.plan, s);
-    final paidShare = p.bill == 0 ? 0.0 : (p.planPays / p.bill).toDouble();
+    final paidShare = p.bill == 0 ? 0.0 : (p.planPays / p.bill).toDouble().clamp(0.0, 1.0);
+    final paidFlex = (paidShare * 1000).round().clamp(0, 1000);
+    final unpaidFlex = 1000 - paidFlex;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
@@ -192,8 +194,8 @@ class _PayoutCardState extends State<PayoutCard> {
               height: 14,
               child: Row(
                 children: [
-                  Expanded(flex: (paidShare * 1000).round(), child: Container(color: Palette.ok)),
-                  Expanded(flex: 1000 - (paidShare * 1000).round(), child: Container(color: Palette.medium)),
+                  if (paidFlex > 0) Expanded(flex: paidFlex, child: Container(color: Palette.ok)),
+                  if (unpaidFlex > 0) Expanded(flex: unpaidFlex, child: Container(color: Palette.medium)),
                 ],
               ),
             ),
@@ -278,14 +280,18 @@ class HospitalCard extends StatelessWidget {
   final HospitalStep step;
   final VoidCallback onDone, onShowBill, onSeeResult, onEcard, onLeave;
 
-  static String say(HospitalStep s) =>
-      '${T.stepTitle(s.index, rupees((AppState.i.policy?.plan.roomRentPerDay ?? 0)))} ${T.stepBody(s.index)}';
+  static String say(HospitalStep s) {
+    final p = AppState.i.policy?.plan;
+    final room = p == null || !p.hasRoomLimit ? T.noRoomCap : rupees(p.roomRentPerDay);
+    return '${T.stepTitle(s.index, room)} ${T.stepBody(s.index)}';
+  }
 
   @override
   Widget build(BuildContext context) {
     final n = HospitalStep.values.length;
     final i = step.index;
-    final room = rupees((AppState.i.policy?.plan.roomRentPerDay ?? 0));
+    final p = AppState.i.policy?.plan;
+    final room = p == null || !p.hasRoomLimit ? T.noRoomCap : rupees(p.roomRentPerDay);
     final hasReport = AppState.i.report != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

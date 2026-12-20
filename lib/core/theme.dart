@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  COLOURS — the ONLY place colours are defined. Screens use Palette.<role>.
@@ -128,16 +127,20 @@ abstract final class BluePalette {
 }
 
 class AppTheme {
+  static const _bodyFont = 'Manrope';
+  static const _headingFont = 'BricolageGrotesque';
+
   static ThemeData light() {
     final base = ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
       colorSchemeSeed: Palette.primary,
+      fontFamily: _bodyFont,
     );
     return base.copyWith(
       scaffoldBackgroundColor: Palette.bg,
-      textTheme: GoogleFonts.manropeTextTheme(base.textTheme)
-          .apply(bodyColor: Palette.ink, displayColor: Palette.heading),
+      textTheme: base.textTheme
+          .apply(fontFamily: _bodyFont, bodyColor: Palette.ink, displayColor: Palette.heading),
       appBarTheme: AppBarTheme(
         backgroundColor: Palette.bg,
         elevation: 0,
@@ -167,8 +170,8 @@ class AppTheme {
     );
   }
 
-  static TextStyle h(double size, {Color color = Palette.heading}) =>
-      GoogleFonts.bricolageGrotesque(
+  static TextStyle h(double size, {Color color = Palette.heading}) => TextStyle(
+        fontFamily: _headingFont,
         fontSize: size,
         fontWeight: FontWeight.w800,
         color: color,
@@ -178,17 +181,18 @@ class AppTheme {
 
   static TextStyle body(double size,
           {FontWeight w = FontWeight.w500, Color color = Palette.ink}) =>
-      GoogleFonts.manrope(fontSize: size, fontWeight: w, color: color, height: 1.4);
+      TextStyle(fontFamily: _bodyFont, fontSize: size, fontWeight: w, color: color, height: 1.4);
 
-  static TextStyle label({Color color = Palette.inkFaint}) => GoogleFonts.manrope(
+  static TextStyle label({Color color = Palette.inkFaint}) => TextStyle(
+        fontFamily: _bodyFont,
         fontSize: 12,
         fontWeight: FontWeight.w700,
         color: color,
         letterSpacing: 1.2,
       );
 
-  static TextStyle money(double size, {Color color = Palette.heading}) =>
-      GoogleFonts.manrope(
+  static TextStyle money(double size, {Color color = Palette.heading}) => TextStyle(
+        fontFamily: _bodyFont,
         fontSize: size,
         fontWeight: FontWeight.w800,
         color: color,

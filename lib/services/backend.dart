@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/config.dart';
 import '../models/claim_report.dart';
+import '../models/policy.dart';
 
 /// policy-chat's answer.
 ///   action : none | show_plans | show_bill | start_hospital | add_policy
@@ -33,7 +34,7 @@ class Backend {
   /// Boot the edge functions so the first real turn skips the cold start.
   void warmup() {
     if (!ready) return;
-    for (final fn in const ['stt', 'tts', 'policy-chat']) {
+    for (final fn in const ['stt', 'tts', 'policy-chat', 'scan-policy']) {
       _sb.functions.invoke(fn, body: const {'warmup': true}).then(
             (_) => debugPrint('🔥 warm: $fn'),
             onError: (e) => debugPrint('🔥 warm $fn failed: $e'),
@@ -46,7 +47,8 @@ class Backend {
     if (!ready) return null;
     try {
       final res = await _sb.functions
-          .invoke('tts', body: {'text': text, 'language': language});
+          .invoke('tts', body: {'text': text, 'language': language})
+          .timeout(const Duration(seconds: 15));
       return (res.data as Map)['audio'] as String?;
     } catch (e) {
       debugPrint('🔊 tts ERROR: $e');
@@ -59,8 +61,10 @@ class Backend {
       String audioB64, String language) async {
     if (!ready) return (transcript: '', language: language);
     try {
-      final res = await _sb.functions.invoke('stt',
-          body: {'audio': audioB64, 'language': language, 'mime': 'audio/wav'});
+      final res = await _sb.functions
+          .invoke('stt',
+              body: {'audio': audioB64, 'language': language, 'mime': 'audio/wav'})
+          .timeout(const Duration(seconds: 20));
       final d = res.data as Map;
       return (
         transcript: (d['transcript'] ?? '').toString(),
@@ -102,8 +106,39 @@ class Backend {
   Future<List<String>> translate(List<String> texts, String language) async {
     if (!ready) throw StateError('backend not configured');
     final res = await _sb.functions
-        .invoke('translate', body: {'texts': texts, 'language': language});
+        .invoke('translate', body: {'texts': texts, 'language': language})
+        .timeout(const Duration(seconds: 20));
     return [for (final t in ((res.data as Map)['texts'] as List)) t.toString()];
+  }
+
+  /// 📄 Read photos of a family's own policy / e-card and extract its rules.
+  Future<({Policy? policy, String spokenSummary, String? error})> scanPolicy({
+    required List<Uint8List> photos,
+    required String language,
+  }) async {
+    if (!ready) throw StateError('backend not configured');
+    final res = await _sb.functions
+        .invoke('scan-policy', body: {
+          'language': language,
+          'photos': [for (final p in photos.take(6)) base64Encode(p)],
+        })
+        .timeout(const Duration(seconds: 60));
+    final d = Map<String, dynamic>.from(res.data as Map);
+    if (d['error'] != null) {
+      return (policy: null, spokenSummary: '', error: d['error'].toString());
+    }
+    final pJson = Map<String, dynamic>.from(d['policy'] as Map);
+    final planJson = Map<String, dynamic>.from(pJson['plan'] as Map);
+    final policy = Policy(
+      plan: Plan.fromJson(planJson),
+      number: (pJson['number'] ?? 'UPLOADED-POLICY').toString(),
+      since: DateTime.tryParse((pJson['since'] ?? '').toString()) ?? DateTime.now(),
+    );
+    return (
+      policy: policy,
+      spokenSummary: (d['spoken_summary'] ?? '').toString(),
+      error: null,
+    );
   }
 
   /// 📄 All the family's photos, unlabelled → the AI sorts them (bill /
@@ -114,12 +149,24 @@ class Backend {
     required String planId, // the family's plan
     required String policyStart, // yyyy-mm-dd: decides waiting periods
     required String language,
+    Plan? customPlan,
   }) async {
     if (!ready) throw StateError('backend not configured');
     final res = await _sb.functions.invoke('check-claim', body: {
       'language': language,
       'plan_id': planId,
       'policy_start': policyStart,
+      if (customPlan != null)
+        'policy_rules': {
+          'name': customPlan.name,
+          'sum_insured': customPlan.sumInsured,
+          'room_per_day': customPlan.roomRentPerDay,
+          'icu_per_day': customPlan.icuPerDay,
+          'co_pay_pct': customPlan.coPayPct,
+          'wait_years': customPlan.waitYearsListed,
+          'pre_existing_years': customPlan.preExistingYears,
+          'wait_illnesses': customPlan.waitIllnesses,
+        },
       'photos': [for (final p in photos) base64Encode(p)],
     });
     final d = Map<String, dynamic>.from(res.data as Map);

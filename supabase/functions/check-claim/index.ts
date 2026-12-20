@@ -26,19 +26,44 @@ type Plan = {
   coPayPct: number;
   wait2y: string[]; // illnesses with a specific waiting period
   waitYears: number;
+  preExistingYears: number;
 };
 const PLANS: Record<string, Plan> = {
   family: {
-    name: "Saathi Family", sumInsured: 300000, roomPerDay: 3000, icuPerDay: 6000,
-    coPayPct: 0, wait2y: ["cataract", "hernia", "joint replacement", "kidney stone", "renal calculus"], waitYears: 2,
+    name: "Arogya Parivar", sumInsured: 300000, roomPerDay: 3000, icuPerDay: 6000,
+    coPayPct: 0,
+    wait2y: ["cataract", "hernia", "joint replacement", "knee replacement", "hip replacement", "kidney stone", "renal calculus"],
+    waitYears: 2, preExistingYears: 3,
   },
   basic: {
-    name: "Saathi Basic", sumInsured: 200000, roomPerDay: 2000, icuPerDay: 4000,
-    coPayPct: 0, wait2y: ["cataract", "hernia", "joint replacement", "kidney stone", "renal calculus"], waitYears: 2,
+    name: "Jan Suraksha", sumInsured: 200000, roomPerDay: 2000, icuPerDay: 4000,
+    coPayPct: 0,
+    wait2y: ["cataract", "hernia", "joint replacement", "knee replacement", "hip replacement", "kidney stone", "renal calculus"],
+    waitYears: 2, preExistingYears: 3,
   },
   senior: {
-    name: "Saathi Senior", sumInsured: 500000, roomPerDay: 5000, icuPerDay: 10000,
-    coPayPct: 20, wait2y: ["cataract", "joint replacement", "knee replacement", "hip replacement"], waitYears: 1,
+    name: "Ashirwad Senior", sumInsured: 500000, roomPerDay: 5000, icuPerDay: 10000,
+    coPayPct: 20,
+    wait2y: ["cataract", "joint replacement", "knee replacement", "hip replacement"],
+    waitYears: 1, preExistingYears: 2,
+  },
+  nocap: {
+    name: "Prime Care Plus", sumInsured: 1000000, roomPerDay: 0, icuPerDay: 0,
+    coPayPct: 0,
+    wait2y: ["cataract", "hernia", "joint replacement", "knee replacement", "hip replacement", "kidney stone", "renal calculus"],
+    waitYears: 2, preExistingYears: 3,
+  },
+  micro: {
+    name: "Gramin Bachat", sumInsured: 100000, roomPerDay: 1500, icuPerDay: 3000,
+    coPayPct: 0,
+    wait2y: ["cataract", "hernia", "joint replacement", "knee replacement", "hip replacement", "kidney stone", "renal calculus"],
+    waitYears: 2, preExistingYears: 3,
+  },
+  joint: {
+    name: "Sampoorna Parivar", sumInsured: 1000000, roomPerDay: 5000, icuPerDay: 10000,
+    coPayPct: 10,
+    wait2y: ["cataract", "hernia", "joint replacement", "knee replacement", "hip replacement", "kidney stone", "renal calculus"],
+    waitYears: 2, preExistingYears: 3,
   },
 };
 
@@ -56,6 +81,9 @@ type Extracted = {
   room_type: string;
   room_rent_per_day: number | null;
   room_days: number | null;
+  icu_rent_per_day: number | null;
+  icu_days: number | null;
+  pre_existing_condition: boolean | null;
   total_billed: number;
   items: { description: string; amount: number; category: string }[];
   discharge_summary_signed: boolean | null; // null = no discharge summary photo
@@ -71,6 +99,10 @@ together. Extract ONLY what is printed; never guess. Use null or "" when
 a value is not visible. Amounts are numbers in rupees without commas.
 discharge_summary_signed: true only if a discharge summary shows a doctor's signature
 or stamp, false if a discharge summary has none, null if there is no discharge summary.
+icu_rent_per_day and icu_days: daily ICU charge and ICU days if billed, else null.
+pre_existing_condition: true only if papers explicitly state the illness is a known or
+pre-existing condition (e.g. "known case of", "K/C/O", long-standing history), false if
+clearly acute/new, null if not stated.
 total_billed and items come from the hospital bill (not pharmacy bills).
 Categorise every bill line as one of: room, icu, doctor, nursing, investigation,
 procedure, medicine, consumable_medical, non_medical (gloves, kits, toiletries, food,
@@ -101,6 +133,9 @@ const EXTRACT_SCHEMA = {
     room_type: { type: "STRING" },
     room_rent_per_day: { type: "NUMBER", nullable: true },
     room_days: { type: "NUMBER", nullable: true },
+    icu_rent_per_day: { type: "NUMBER", nullable: true },
+    icu_days: { type: "NUMBER", nullable: true },
+    pre_existing_condition: { type: "BOOLEAN", nullable: true },
     total_billed: { type: "NUMBER" },
     items: {
       type: "ARRAY",
@@ -178,7 +213,7 @@ type Risk = {
   amount_at_risk: number;
 };
 const r0 = (n: number) => Math.max(0, Math.round(n));
-const inr = (n: number) => "Rs " + r0(n).toLocaleString("en-IN");
+const inr = (n: number) => "₹" + r0(n).toLocaleString("en-IN");
 
 const PAPER_NAME: Record<string, string> = {
   hospital_bill: "hospital bill",
@@ -203,7 +238,7 @@ function check(x: Extracted, plan: Plan, policyStart: string | null) {
 
   // Room rent cap → proportionate deduction on room-linked charges.
   const rent = x.room_rent_per_day ?? 0;
-  if (rent > plan.roomPerDay) {
+  if (plan.roomPerDay > 0 && rent > plan.roomPerDay) {
     const ratio = plan.roomPerDay / rent;
     const linked = sum(["room", "doctor", "nursing", "investigation", "procedure"]);
     const amt = r0(linked * (1 - ratio));
@@ -219,9 +254,36 @@ function check(x: Extracted, plan: Plan, policyStart: string | null) {
     });
   } else if (rent > 0) {
     risks.push({
-      level: "ok", title: "Room rent within limit",
-      reason: `Room ${inr(rent)} a day is within ${inr(plan.roomPerDay)}.`,
+      level: "ok", title: plan.roomPerDay > 0 ? "Room rent within limit" : "No room rent limit",
+      reason: plan.roomPerDay > 0
+        ? `Room ${inr(rent)} a day is within ${inr(plan.roomPerDay)}.`
+        : `${plan.name} has no daily room rent cap.`,
       clause: `${plan.name}: room rent limit`, fix: "", amount_at_risk: 0,
+    });
+  }
+
+  // ICU rent cap.
+  const icuTotal = r0(sum(["icu"]));
+  const icuRent = x.icu_rent_per_day ?? (x.icu_days && x.icu_days > 0 ? icuTotal / x.icu_days : 0);
+  if (plan.icuPerDay > 0 && icuRent > plan.icuPerDay && icuTotal > 0) {
+    const icuRatio = plan.icuPerDay / icuRent;
+    const icuAmt = r0(icuTotal * (1 - icuRatio));
+    cut += icuAmt;
+    risks.push({
+      level: "high",
+      title: "ICU rent above your limit",
+      reason: `ICU was ${inr(icuRent)} a day; ${plan.name} allows ${inr(plan.icuPerDay)} a day.`,
+      clause: `${plan.name}: ICU rent limit`,
+      fix: "Keep this extra ICU amount ready; check the ICU break-up with billing.",
+      amount_at_risk: icuAmt,
+    });
+  } else if (icuRent > 0) {
+    risks.push({
+      level: "ok", title: plan.icuPerDay > 0 ? "ICU rent within limit" : "No ICU rent limit",
+      reason: plan.icuPerDay > 0
+        ? `ICU ${inr(icuRent)} a day is within ${inr(plan.icuPerDay)}.`
+        : `${plan.name} has no daily ICU cap.`,
+      clause: `${plan.name}: ICU rent limit`, fix: "", amount_at_risk: 0,
     });
   }
 
@@ -253,13 +315,33 @@ function check(x: Extracted, plan: Plan, policyStart: string | null) {
     });
   }
 
-  // Waiting period for listed illnesses.
+  // Waiting period for pre-existing conditions, listed illnesses, and first 30 days.
   const dx = (x.diagnosis || "").toLowerCase();
   const listed = plan.wait2y.find((w) => dx.includes(w));
-  const ageDays = policyStart
-    ? (Date.now() - new Date(policyStart).getTime()) / 86400000
-    : null;
-  if (listed) {
+  const parsedStart = policyStart ? Date.parse(policyStart) : NaN;
+  const ageDays = Number.isFinite(parsedStart) ? (Date.now() - parsedStart) / 86400000 : null;
+  if (policyStart && ageDays === null) {
+    risks.push({
+      level: "medium",
+      title: "Check policy start date",
+      reason: "The policy start date could not be read, so waiting periods could not be verified.",
+      clause: `${plan.name}: waiting periods`,
+      fix: "Re-enter your policy start date from your policy card.",
+      amount_at_risk: 0,
+    });
+  }
+  if (x.pre_existing_condition === true && (ageDays === null || ageDays < plan.preExistingYears * 365)) {
+    risks.push({
+      level: ageDays === null ? "medium" : "high",
+      title: "Pre-existing condition waiting period",
+      reason: `Conditions already present at purchase have a ${plan.preExistingYears}-year waiting period in ${plan.name}.` +
+        (ageDays === null ? " Check when your policy started." : " Your policy is newer than that."),
+      clause: `${plan.name}: pre-existing waiting period`,
+      fix: "Ask the insurer to confirm whether prior policy tenure applies.",
+      amount_at_risk: ageDays === null ? 0 : claimed,
+    });
+    if (ageDays !== null) cut = claimed;
+  } else if (listed) {
     const inWait = ageDays === null || ageDays < plan.waitYears * 365;
     if (inWait) {
       risks.push({
@@ -272,6 +354,12 @@ function check(x: Extracted, plan: Plan, policyStart: string | null) {
         amount_at_risk: ageDays === null ? 0 : claimed,
       });
       if (ageDays !== null) cut = claimed;
+    } else {
+      risks.push({
+        level: "ok", title: "Waiting period passed",
+        reason: `${plan.waitYears}-year waiting period for ${listed} is over.`,
+        clause: `${plan.name}: specific waiting period`, fix: "", amount_at_risk: 0,
+      });
     }
   } else if (ageDays !== null && ageDays < 30 && !/accident|injury|fracture/.test(dx)) {
     risks.push({
@@ -282,7 +370,7 @@ function check(x: Extracted, plan: Plan, policyStart: string | null) {
       amount_at_risk: claimed,
     });
     cut = claimed;
-  } else {
+  } else if (ageDays !== null) {
     risks.push({
       level: "ok", title: "Waiting period passed",
       reason: "No waiting period applies to this illness.",
@@ -366,7 +454,8 @@ async function localise(report: ReturnType<typeof check>, language: string) {
   const name = LANG[language];
   const input = {
     summary,
-    risks: report.risks.map((r) => ({ title: r.title, reason: r.reason, fix: r.fix })),
+    fields: report.fields.map((f) => f.label),
+    risks: report.risks.map((r) => ({ title: r.title, reason: r.reason, clause: r.clause, fix: r.fix })),
     pending_docs: report.pending_docs,
   };
   try {
@@ -380,13 +469,13 @@ async function localise(report: ReturnType<typeof check>, language: string) {
         model: SARVAM_MODEL,
         reasoning_effort: null,
         temperature: 0.2,
-        max_tokens: 1500,
+        max_tokens: 1800,
         messages: [
           {
             role: "system",
             content: `Translate this JSON's string values into simple spoken ${name} in native script, ` +
               `for a family in a small town. Keep the same JSON keys and array order. Keep numbers ` +
-              `and "Rs" amounts exactly. Words like policy, claim, bill, room rent may stay in English. ` +
+              `and "₹" amounts exactly. Words like policy, claim, bill, room rent may stay in English. ` +
               `Return ONLY the JSON.`,
           },
           { role: "user", content: JSON.stringify(input) },
@@ -398,14 +487,22 @@ async function localise(report: ReturnType<typeof check>, language: string) {
     let t = (data.choices?.[0]?.message?.content ?? "").toString();
     t = t.replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^```(json)?|```$/gm, "").trim();
     const out = JSON.parse(t);
+    const fields = report.fields.map((f, i) => ({
+      ...f,
+      label: (Array.isArray(out.fields) && typeof out.fields[i] === "string" && out.fields[i].trim())
+        ? out.fields[i]
+        : f.label,
+    }));
     const risks = report.risks.map((r, i) => ({
       ...r,
       title: out.risks?.[i]?.title || r.title,
       reason: out.risks?.[i]?.reason || r.reason,
+      clause: out.risks?.[i]?.clause || r.clause,
       fix: out.risks?.[i]?.fix ?? r.fix,
     }));
     return {
       ...report,
+      fields,
       risks,
       pending_docs: Array.isArray(out.pending_docs) && out.pending_docs.length === report.pending_docs.length
         ? out.pending_docs
@@ -431,12 +528,25 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json();
     if (body?.warmup) return json({ ok: true });
-    const { language = "en-IN", plan_id = "family", policy_start = null } = body;
+    const { language = "en-IN", plan_id = "family", policy_start = null, policy_rules = null } = body;
     const photos: string[] = (Array.isArray(body.photos) ? body.photos : Object.values(body.documents ?? {}))
       .filter((p: unknown) => typeof p === "string" && p.length > 0)
       .slice(0, 8);
     if (!photos.length) return json({ error: "no_photos" }, 400);
-    const plan = PLANS[plan_id] ?? PLANS.family;
+    const plan: Plan = policy_rules && typeof policy_rules === "object"
+      ? {
+          name: String(policy_rules.name || "Uploaded Policy"),
+          sumInsured: Number(policy_rules.sum_insured ?? 300000),
+          roomPerDay: Number(policy_rules.room_per_day ?? 0),
+          icuPerDay: Number(policy_rules.icu_per_day ?? 0),
+          coPayPct: Number(policy_rules.co_pay_pct ?? 0),
+          wait2y: Array.isArray(policy_rules.wait_illnesses)
+            ? policy_rules.wait_illnesses.map((w: unknown) => String(w).toLowerCase())
+            : PLANS.family.wait2y,
+          waitYears: Number(policy_rules.wait_years ?? 2),
+          preExistingYears: Number(policy_rules.pre_existing_years ?? 3),
+        }
+      : (PLANS[plan_id] ?? PLANS.family);
 
     const x = await extract(photos);
     const found = x.photos.map((p) => p.type);

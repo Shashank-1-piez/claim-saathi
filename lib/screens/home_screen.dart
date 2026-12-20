@@ -15,6 +15,7 @@ import '../services/backend.dart';
 import '../services/saathi_voice.dart';
 import '../widgets/ai_orb.dart';
 import '../widgets/cards.dart';
+import '../widgets/lang_switch.dart';
 import '../widgets/pick_photo.dart';
 import '../widgets/plans_view.dart';
 import 'profile_screen.dart';
@@ -39,6 +40,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, String>> get _history => _log.ai; // recent turns for the AI
   final _scroll = ScrollController();
   final _text = TextEditingController();
+  final _plansKey = GlobalKey();
   bool _busy = false;
   ClaimStage? _lastStage;
 
@@ -58,8 +60,14 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _lastStage = _s.claim?.stage;
     SaathiVoice.i.init();
     _s.addListener(_onState);
+    if (_log.exchanges.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      });
+    }
   }
 
   @override
@@ -77,7 +85,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (c != null && c.stage != _lastStage) {
       final first = _lastStage == null;
       _lastStage = c.stage;
-      if (!first && c.stage != ClaimStage.received) {
+      final isCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
+      if (!first && c.stage != ClaimStage.received && isCurrentRoute && !SaathiVoice.i.busy) {
         SaathiVoice.i.speak(ClaimStatusCard.sentence(c));
       }
     }
@@ -133,6 +142,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await SaathiVoice.i.stop();
     await _log.clear();
     _s.clearBillCheck(); // the bill result is health data too
+    _consent = false;
     if (!mounted) return;
     setState(() {
       _extra = null;
@@ -140,7 +150,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   // ── Profile actions (language is set there directly) ─────────────────────
-  /// Insurance on = Saathi Family, active 2 years (claim demo, no waiting
+  /// Insurance on = Arogya Parivar (id 'family'), active 2 years (claim demo, no waiting
   /// period surprise). Off = no cover (selling demo).
   Future<void> _setInsurance(bool on) async {
     await SaathiVoice.i.stop();
@@ -181,15 +191,62 @@ class _HomeScreenState extends State<HomeScreen> {
         onFreshStart: _freshStart,
         onShowPlans: () => _open(_View.plans),
         onInsurance: _setInsurance,
+        onNewChat: _startNewChat,
+        onOpenSession: _openSession,
       ),
     ));
     if (mounted) setState(() {});
   }
 
+  Future<void> _startNewChat() async {
+    await SaathiVoice.i.stop();
+    await _log.newSession();
+    _consent = false;
+    _afterPolicy = null;
+    if (!mounted) return;
+    setState(() {
+      _extra = null;
+      _view = _View.home;
+      _suggestId = null;
+      _suggestWhy = '';
+    });
+  }
+
+  Future<void> _openSession(String id) async {
+    await SaathiVoice.i.stop();
+    await _log.openSession(id);
+    if (_s.claim == null && _s.policy != null) {
+      final latest = _log.exchanges.reversed
+          .map((e) => e.report)
+          .firstWhere((r) => r != null, orElse: () => null);
+      _s.restoreReport(latest);
+    }
+    if (!mounted) return;
+    setState(() {
+      _extra = null;
+      _view = _View.home;
+    });
+    _toBottom();
+  }
+
   void _open(_View v) {
     if (_view == v) return;
     setState(() => _view = v);
-    _toBottom();
+    if (v == _View.plans) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctx = _plansKey.currentContext;
+        if (ctx != null) {
+          Scrollable.ensureVisible(
+            ctx,
+            alignment: 0.0,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+    } else {
+      _toBottom();
+    }
   }
 
   // ── Mic: tap to talk, tap again to send ──────────────────────────────────
@@ -224,9 +281,10 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       HapticFeedback.lightImpact();
       final heard = await SaathiVoice.i.finishListening();
+      if (!mounted) return;
       if (heard.isEmpty) {
         SaathiVoice.i.mode.value = OrbMode.idle;
-        _say(T.didntCatch, remember: false);
+        await _say(T.didntCatch, remember: false);
         return;
       }
       // Spoke another language? Switch: screen, Saathi's answer and voice.
@@ -270,11 +328,8 @@ class _HomeScreenState extends State<HomeScreen> {
   static final _reFiller = RegExp(
       r'^\s*(ok|okay|hmm+|hm|yes|yeah|ya|haan|ha|accha|achha|theek hai|thik hai|ఓకే|సరే|అవును|హా|हाँ|हां|ठीक है|अच्छा|ओके)\s*[.!?।]*\s*$');
 
-  static final _reAsksPhotos = RegExp(
-      r'(photo|ఫోటో|फ़ोटो|फोटो).*(bill|బిల్|बिल)|(bill|బిల్|बिल).*(photo|ఫోటో|फ़ोटो|फोटो)',
-      caseSensitive: false);
-
   Future<void> _handle(String text) async {
+    _afterPolicy = null;
     final t = text.toLowerCase();
     if (_reFiller.hasMatch(t)) {
       final ex = _log.exchanges;
@@ -293,8 +348,10 @@ class _HomeScreenState extends State<HomeScreen> {
       reply = await _chat(text);
     } catch (e) {
       debugPrint('🧠 policy-chat failed: $e');
-      return _say(T.brainError, remember: false);
+      if (mounted) await _say(T.brainError, remember: false);
+      return;
     }
+    if (!mounted) return;
     _history.add({'role': 'user', 'content': text});
 
     // Saathi suggested a plan: mark it on the Insurances view.
@@ -307,12 +364,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final say = reply.say.trim().isEmpty ? T.didntCatch : reply.say;
     final whatIf = _reWhatIf.hasMatch(t);
     // Saathi asks for the papers: an upload card goes under its reply.
-    // (Fallback if the AI forgot the action: it mentions photos of bills.)
     final askPapers = _s.policy != null &&
         !whatIf &&
-        (reply.action == 'show_bill' ||
-            reply.action == 'ask_papers' ||
-            (_s.report == null && _reAsksPhotos.hasMatch(say)));
+        (reply.action == 'show_bill' || reply.action == 'ask_papers');
     await _say(say, card: askPapers ? CardKind.papers : CardKind.none);
 
     switch (reply.action) {
@@ -321,7 +375,10 @@ class _HomeScreenState extends State<HomeScreen> {
       case 'add_policy' when !whatIf:
         if (_s.policy == null) _open(_View.plans);
       case 'show_bill' || 'ask_papers' when !whatIf:
-        if (_s.policy == null) _needPolicy(() {});
+        if (_s.policy == null) {
+          _afterPolicy = () => _showPapers(keepTalking: true);
+          _open(_View.plans);
+        }
       default:
         // Talking about plans before they have one: show them.
         if (reply.suggest != null ||
@@ -352,23 +409,30 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // ── Plans (Insurances view callbacks) ────────────────────────────────────
   void _buy(Plan p) {
+    _afterPolicy = null;
+    setState(() {
+      _suggestId = null;
+      _suggestWhy = '';
+    });
     _s.buy(p);
     _open(_View.home);
-    _say(T.bought(p.name));
-    _continueAfterPolicy();
+    _say(T.bought(p.name), card: CardKind.ecard);
   }
 
   void _have(Plan p, DateTime since) {
-    _s.addExisting(p, since);
-    _open(_View.home);
-    _say(T.policySaved(p.name));
-    _continueAfterPolicy();
-  }
-
-  void _continueAfterPolicy() {
     final next = _afterPolicy;
     _afterPolicy = null;
-    if (next != null) next();
+    setState(() {
+      _suggestId = null;
+      _suggestWhy = '';
+    });
+    _s.addExisting(p, since);
+    _open(_View.home);
+    if (next != null) {
+      next();
+    } else {
+      _say(T.policySaved(p.name));
+    }
   }
 
   /// No policy yet: show the plans so they pick theirs (or buy), then go on.
@@ -404,7 +468,7 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
   // ── Papers → check before submitting ─────────────────────────────────
-  static bool _consent = false; // asked once per app session (DPDP)
+  bool _consent = false; // asked once per app session (DPDP)
 
   /// One button: pick ALL papers at once, any order. The AI works out which
   /// is the bill / discharge summary / pharmacy bill, checks them against the
@@ -415,13 +479,21 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_s.policy == null) return _needPolicy(() => _showPapers(keepTalking: true));
     // First time: the upload card says what to pick and asks consent (DPDP).
     if (!_consent) {
-      _say(T.uploadAsk, remember: false, card: CardKind.papers);
+      final last = _log.exchanges.isEmpty ? null : _log.exchanges.last;
+      if (last?.card == CardKind.papers) {
+        _toBottom();
+        unawaited(SaathiVoice.i.speak(T.uploadAsk));
+      } else {
+        await _say(T.uploadAsk, remember: false, card: CardKind.papers);
+      }
       return;
     }
     if (!keepTalking) await SaathiVoice.i.stop();
-    final photos = await pickPapers();
+    if (!mounted) return;
+    final photos = await pickPapers(context);
     if (photos.isEmpty || !mounted) return;
-    _s.addPapers(photos);
+    final candidate = [..._s.papers, ...photos];
+    if (candidate.length > 8) candidate.removeRange(0, candidate.length - 8);
     _heard(T.showedN(photos.length), photos: photos);
     _open(_View.home);
     final wasBusy = _busy;
@@ -432,10 +504,11 @@ class _HomeScreenState extends State<HomeScreen> {
       final p = _s.policy!;
       final res = await Backend.i
           .checkClaim(
-            photos: List.of(_s.papers),
+            photos: candidate,
             planId: p.plan.id,
             policyStart: p.sinceIso,
             language: AppLang.current.code,
+            customPlan: p.plan.id == 'custom' ? p.plan : null,
           )
           .timeout(const Duration(seconds: 90));
       if (!mounted) return;
@@ -444,6 +517,7 @@ class _HomeScreenState extends State<HomeScreen> {
         await _say(res.error == 'no_bill' ? T.noBillFound : T.couldNotCheck, remember: false);
         return;
       }
+      _s.addPapers(photos);
       _s.setReport(r);
       _history.add({
         'role': 'user',
@@ -475,8 +549,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// The (simulated) insurer asked for pharmacy bills: show them, same way.
   Future<void> _answerQuery() async {
-    final photos = await pickPapers();
-    if (photos.isEmpty) return;
+    final photos = await pickPapers(context);
+    if (photos.isEmpty || !mounted) return;
     _s.answerQuery(photos);
     _say(T.stageReceived);
   }
@@ -547,9 +621,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   if (_view == _View.plans) ...[
                     const SizedBox(height: 12),
                     PlansView(
+                      key: _plansKey,
                       suggestId: _suggestId,
                       suggestWhy: _suggestWhy,
-                      onClose: () => _open(_View.home),
+                      onClose: () {
+                        _afterPolicy = null;
+                        _open(_View.home);
+                      },
                       onBuy: _buy,
                       onHave: _have,
                     ),
@@ -569,14 +647,23 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _header() => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 14, 6),
+        padding: const EdgeInsets.fromLTRB(16, 8, 12, 6),
         child: Row(
           children: [
             // The brand mark (same as the app icon and splash).
-            Image.asset('assets/brand/logo.png', width: 38, height: 38),
+            Image.asset('assets/brand/logo.png', width: 34, height: 34),
             const SizedBox(width: 6),
-            Text('Claim Saathi', style: AppTheme.h(22)),
-            const Spacer(),
+            Expanded(
+              child: Text(
+                AppInfo.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTheme.h(18.5),
+              ),
+            ),
+            const SizedBox(width: 6),
+            const LangSwitch(),
+            const SizedBox(width: 6),
             Semantics(
               button: true,
               label: T.profile,
@@ -587,10 +674,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   clipBehavior: Clip.none,
                   children: [
                     Container(
-                      width: 40,
-                      height: 40,
+                      width: 38,
+                      height: 38,
                       decoration: const BoxDecoration(gradient: Palette.hero, shape: BoxShape.circle),
-                      child: const Icon(Icons.person_rounded, color: Colors.white, size: 22),
+                      child: const Icon(Icons.person_rounded, color: Colors.white, size: 20),
                     ),
                     if (_s.policy != null)
                       Positioned(
@@ -691,63 +778,68 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// One exchange: their message on the right, Saathi's answer on the left
   /// (plain text, no bubble), then the card that came with it.
-  Widget _message(Exchange e, {required bool live}) => ValueListenableBuilder<OrbMode>(
-        valueListenable: SaathiVoice.i.mode,
-        builder: (_, m, _) {
-          final thinking = live && e.reply == null && (m == OrbMode.thinking || _thinkingText != null);
-          final card = _cardFor(e);
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (e.you != null) _userBubble(e),
-              if (thinking || e.reply != null)
+  Widget _message(Exchange e, {required bool live}) {
+    if (!live) return _messageBody(e, live: false, mode: OrbMode.idle);
+    return ValueListenableBuilder<OrbMode>(
+      valueListenable: SaathiVoice.i.mode,
+      builder: (_, m, _) => _messageBody(e, live: true, mode: m),
+    );
+  }
+
+  Widget _messageBody(Exchange e, {required bool live, required OrbMode mode}) {
+    final thinking = live && e.reply == null && (mode == OrbMode.thinking || _thinkingText != null);
+    final card = _cardFor(e);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (e.you != null) _userBubble(e),
+        if (thinking || e.reply != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: live
-                            ? AiOrb(colors: Palette.orb, mode: m, level: SaathiVoice.i.level, size: 24)
-                            : Container(
-                                width: 24,
-                                height: 24,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  gradient: LinearGradient(colors: Palette.orb),
-                                ),
-                              ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: thinking
-                            ? Text(_thinkingText ?? T.thinking,
-                                style: AppTheme.body(15, w: FontWeight.w600, color: Palette.inkDim))
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(e.reply!,
-                                      style: AppTheme.body(16, color: Palette.heading)
-                                          .copyWith(height: 1.5)),
-                                  const SizedBox(height: 2),
-                                  SpeakerButton(
-                                    id: live ? 'reply' : 'ex:${e.at.microsecondsSinceEpoch}',
-                                    text: () => e.reply!,
-                                    size: 32,
-                                  ),
-                                ],
-                              ),
-                      ),
-                    ],
-                  ),
+                  padding: const EdgeInsets.only(top: 2),
+                  child: live
+                      ? AiOrb(colors: Palette.orb, mode: mode, level: SaathiVoice.i.level, size: 24)
+                      : Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: LinearGradient(colors: Palette.orb),
+                          ),
+                        ),
                 ),
-              if (card != null) Padding(padding: const EdgeInsets.only(top: 10), child: card),
-              const SizedBox(height: 14),
-            ],
-          );
-        },
-      );
+                const SizedBox(width: 10),
+                Expanded(
+                  child: thinking
+                      ? Text(_thinkingText ?? T.thinking,
+                          style: AppTheme.body(15, w: FontWeight.w600, color: Palette.inkDim))
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(e.reply!,
+                                style: AppTheme.body(16, color: Palette.heading)
+                                    .copyWith(height: 1.5)),
+                            const SizedBox(height: 2),
+                            SpeakerButton(
+                              id: live ? 'reply' : 'ex:${e.at.microsecondsSinceEpoch}',
+                              text: () => e.reply!,
+                              size: 32,
+                            ),
+                          ],
+                        ),
+                ),
+              ],
+            ),
+          ),
+        if (card != null) Padding(padding: const EdgeInsets.only(top: 10), child: card),
+        const SizedBox(height: 14),
+      ],
+    );
+  }
 
   Widget _userBubble(Exchange e) => Align(
         alignment: Alignment.centerRight,
@@ -790,23 +882,30 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
 
-  Widget _nextStepChips({bool center = false}) => Wrap(
-        alignment: center ? WrapAlignment.center : WrapAlignment.start,
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final (icon, label, onTap) in _nextSteps)
-            ActionChip(
-              avatar: Icon(icon, size: 17, color: Palette.primary),
-              label: Text(label),
-              labelStyle: AppTheme.body(13, w: FontWeight.w700, color: Palette.heading),
-              backgroundColor: Palette.surface,
-              side: const BorderSide(color: Palette.primarySoft2),
-              shape: const StadiumBorder(),
-              onPressed: onTap,
-            ),
-        ],
-      );
+  Widget _nextStepChips({bool center = false}) {
+    final steps = [
+      ..._nextSteps,
+      if (!center && _log.exchanges.isNotEmpty)
+        (Icons.add_comment_outlined, T.newChat, () => _startNewChat()),
+    ];
+    return Wrap(
+      alignment: center ? WrapAlignment.center : WrapAlignment.start,
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final (icon, label, onTap) in steps)
+          ActionChip(
+            avatar: Icon(icon, size: 17, color: Palette.primary),
+            label: Text(label),
+            labelStyle: AppTheme.body(13, w: FontWeight.w700, color: Palette.heading),
+            backgroundColor: Palette.surface,
+            side: const BorderSide(color: Palette.primarySoft2),
+            shape: const StadiumBorder(),
+            onPressed: onTap,
+          ),
+      ],
+    );
+  }
 
   /// The newest bill check is the one that can still be submitted.
   Exchange? get _lastBill {
@@ -821,10 +920,11 @@ class _HomeScreenState extends State<HomeScreen> {
       case CardKind.bill:
         final r = e.report;
         if (r == null) return null;
+        final canSubmit = _s.report != null && identical(e.report, _s.report) && identical(e, _lastBill);
         return BillResultCard(
           report: r,
           onOpen: () => _openResult(r),
-          onSubmit: identical(e, _lastBill) ? _submit : null,
+          onSubmit: canSubmit ? _submit : null,
         );
       case CardKind.ecard:
         final p = _s.policy;

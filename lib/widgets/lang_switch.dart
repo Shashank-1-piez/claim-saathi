@@ -41,8 +41,8 @@ class LangSwitch extends StatelessWidget {
           ),
       ],
       child: Container(
-        constraints: const BoxConstraints(minHeight: 40),
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        constraints: const BoxConstraints(minHeight: 36, maxWidth: 120),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
           color: Palette.primarySoft,
           borderRadius: BorderRadius.circular(999),
@@ -50,10 +50,17 @@ class LangSwitch extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.translate_rounded, size: 18, color: Palette.primary),
-            const SizedBox(width: 6),
-            Text(cur.label, style: AppTheme.body(14, w: FontWeight.w800, color: Palette.heading)),
-            const Icon(Icons.arrow_drop_down_rounded, color: Palette.primary),
+            const Icon(Icons.translate_rounded, size: 16, color: Palette.primary),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                cur.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTheme.body(12.5, w: FontWeight.w800, color: Palette.heading),
+              ),
+            ),
+            const Icon(Icons.arrow_drop_down_rounded, color: Palette.primary, size: 18),
           ],
         ),
       ),

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:claim_saathi/models/chat_log.dart';
@@ -32,5 +33,76 @@ void main() {
     final back = Exchange.fromJson(Exchange(you: 'hi', reply: 'hello').toJson());
     expect(back.card, CardKind.none);
     expect(back.report, isNull);
+  });
+
+  test('concurrent save calls do not corrupt saathi_chat.json', () async {
+    final tmpDir = await Directory.systemTemp.createTemp('saathi_chat_test_');
+    addTearDown(() async {
+      await ChatLog.i.clear();
+      ChatLog.i.dirProvider = null;
+      if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+    });
+    ChatLog.i.dirProvider = () async => tmpDir;
+    await ChatLog.i.clear();
+
+    final writes = <Future<void>>[];
+    for (var i = 0; i < 20; i++) {
+      ChatLog.i.exchanges.add(Exchange(you: 'q$i', reply: 'a$i'));
+      ChatLog.i.ai.add({'role': 'user', 'content': 'q$i'});
+      ChatLog.i.ai.add({'role': 'assistant', 'content': 'a$i'});
+      writes.add(ChatLog.i.save());
+    }
+    await Future.wait(writes);
+
+    ChatLog.i.exchanges.clear();
+    ChatLog.i.ai.clear();
+    await ChatLog.i.load();
+
+    expect(ChatLog.i.exchanges.length, 20);
+    expect(ChatLog.i.exchanges.last.you, 'q19');
+    expect(ChatLog.i.exchanges.last.reply, 'a19');
+    expect(ChatLog.i.ai.length, 20); // capped at _maxAiTurns = 20
+  });
+
+  test('newSession, openSession, and legacy migration work cleanly', () async {
+    final tmpDir = await Directory.systemTemp.createTemp('saathi_sessions_test_');
+    addTearDown(() async {
+      await ChatLog.i.clear();
+      ChatLog.i.dirProvider = null;
+      if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+    });
+    ChatLog.i.dirProvider = () async => tmpDir;
+    await ChatLog.i.clear();
+
+    // Start session 1
+    ChatLog.i.exchanges.add(Exchange(you: 'Mother is admitted', reply: 'Show e-card'));
+    await ChatLog.i.save();
+    final firstId = ChatLog.i.currentSessionId;
+
+    // Archive session 1 and start session 2
+    await ChatLog.i.newSession();
+    expect(ChatLog.i.exchanges, isEmpty);
+    expect(ChatLog.i.past.length, 1);
+    expect(ChatLog.i.past.first.id, firstId);
+    expect(ChatLog.i.past.first.title, 'Mother is admitted');
+
+    ChatLog.i.exchanges.add(Exchange(you: 'Check bill', reply: 'Upload photos'));
+    await ChatLog.i.save();
+    final secondId = ChatLog.i.currentSessionId;
+
+    // Reopen session 1 -> archives session 2
+    await ChatLog.i.openSession(firstId);
+    expect(ChatLog.i.exchanges.first.you, 'Mother is admitted');
+    expect(ChatLog.i.past.length, 1);
+    expect(ChatLog.i.past.first.id, secondId);
+
+    // Reload from disk verifies persistence across restarts
+    await ChatLog.i.load();
+    expect(ChatLog.i.currentSessionId, firstId);
+    expect(ChatLog.i.past.first.id, secondId);
+
+    // Delete archived session
+    await ChatLog.i.deleteSession(secondId);
+    expect(ChatLog.i.past, isEmpty);
   });
 }
